@@ -31,6 +31,12 @@ will not work. To use a phone, build the app, or put the `dist` folder from `npm
 
 ### On a phone
 
+**Android, without building anything:** every push builds a test APK. On GitHub, open **Actions > Android APK**, pick
+the latest run, and download the APK under **Artifacts** (you need to be signed in to GitHub). Builds are kept for
+30 days.
+
+To build it yourself:
+
 ```sh
 npm run sync                  # build, then copy into both native projects
 npx cap run android           # needs Android Studio and a connected phone

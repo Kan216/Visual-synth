@@ -1,0 +1,71 @@
+name: Android APK
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces a build that is still running for the same branch.
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build the web app and copy it into the Android project
+        run: |
+          npm run build
+          npx cap sync android
+
+      # Android only installs an update signed with the same key as the app
+      # already on the phone, so the test key is kept between builds.
+      - name: Restore the test signing key
+        uses: actions/cache@v6
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Create the test signing key the first time
+        run: |
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 10000
+
+      - name: Build the APK
+        working-directory: android
+        run: |
+          ./gradlew assembleDebug --console=plain
+          mv app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/visual-synth-${{ github.run_number }}.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/visual-synth-${{ github.run_number }}.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
