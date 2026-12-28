@@ -183,7 +183,7 @@ export class Guitar {
   private touchTarget = 0.8;
 
   constructor(rate: number) {
-    this.strings = Array.from({ length: 6 }, () => new PluckedString(rate));
+    this.strings = Array.from({ length: 8 }, () => new PluckedString(rate));
     this.amp = new Amp(rate);
   }
 

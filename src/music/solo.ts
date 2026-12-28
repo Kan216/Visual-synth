@@ -109,9 +109,12 @@ export class SoloGuide {
     return this.steps[this.position] ?? null;
   }
 
-  /** Call for every note played or slid to. True if it was the one wanted. */
-  hear(step: number): boolean {
-    if (step !== this.target) return false;
+  /**
+   * Call for every note played or slid to. True if it was the one wanted.
+   * `reach` says which step stands in for one the current style cannot play.
+   */
+  hear(step: number, reach: (step: number) => number = (s) => s): boolean {
+    if (this.target === null || step !== reach(this.target)) return false;
     this.position++;
     return true;
   }

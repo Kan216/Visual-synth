@@ -37,6 +37,9 @@ export class Pipeline {
       case 'viewport':
         this.tracker.setViewport(message.viewport);
         break;
+      case 'style':
+        this.audio?.postMessage(this.performer.setStyle(message.style));
+        break;
       case 'reset':
         this.tracker.reset();
         this.audio?.postMessage(this.performer.reset());

@@ -1,4 +1,4 @@
-import type { TrackerRequest, TrackerResponse, TrackingFrame, Viewport } from '../core/types';
+import type { PlayStyle, TrackerRequest, TrackerResponse, TrackingFrame, Viewport } from '../core/types';
 import { Pipeline } from './pipeline';
 
 /**
@@ -41,6 +41,10 @@ export class TrackingClient {
 
   setViewport(viewport: Viewport): void {
     this.post({ type: 'viewport', viewport });
+  }
+
+  setStyle(style: PlayStyle): void {
+    this.post({ type: 'style', style });
   }
 
   start(video: HTMLVideoElement): void {

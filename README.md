@@ -15,6 +15,14 @@ What comes next is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#roadmap).
 
 Each hand plays its own note. Details and tuning are in [docs/GESTURES.md](docs/GESTURES.md).
 
+## Two ways to play
+
+- **Pinch:** touch thumb and finger together. Height picks the note, and moving while pinched slides.
+- **Fingers:** every finger is a key. Bend one to play its note, several for a chord. The left and right halves of the
+  screen are two octaves, so both hands together reach ten notes.
+
+Tap **Pinch / Fingers** to change. Details are in [docs/GESTURES.md](docs/GESTURES.md).
+
 ## Play a solo
 
 Tap **Solo**, then paste a guitar tab (six lines, standard tuning) or type note names such as `A4 C5 D5`. The app moves

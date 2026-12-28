@@ -1,8 +1,8 @@
-"""Builds the clip that the end-to-end test plays into the browser as a camera.
+"""Builds the clips that the end-to-end test plays into the browser as a camera.
 
 It uses photos of real hands from the HaGRID dataset (downloaded, not stored in
 this repository), lined up so that one hand appears to follow a script: open,
-pinch, move, fist. The script is SCENES below; run.mjs checks the app against it.
+pinch, move, fist. The scripts are SCENES and KEYS below; run.mjs checks the app against it.
 
 Needs Python with Pillow, and ffmpeg.  Usage: python3 make_clip.py OUTPUT_DIR
 """
@@ -32,6 +32,21 @@ SCENES = [
     (1.2, "two-open", 0.5, 0.5),
     (1.2, "two-pinch", 0.5, 0.5), # notes 5 and 6 together
     (1.0, None, 0.5, 0.5),
+]
+
+# For finger keys. "four" folds the thumb, "rock" the middle and ring fingers.
+KEYS = [
+    (1.2, None, 0.5, 0.5),
+    (1.3, "open", 0.50, 0.50),
+    (0.8, "four", 0.50, 0.50),
+    (0.8, "open", 0.50, 0.50),
+    (0.8, "rock", 0.50, 0.50),
+    (0.8, "open", 0.50, 0.50),
+    (1.0, "fist", 0.50, 0.50),
+    (1.0, "open", 0.50, 0.50),
+    (1.0, None, 0.5, 0.5),
+    (1.2, "two-open", 0.5, 0.5),
+    (1.0, "two-four", 0.5, 0.5),
 ]
 
 
@@ -88,14 +103,22 @@ def main():
         "open": best_hand(z, names, notes, ["palm", "four", "stop"]),
         "pinch": best_hand(z, names, notes, ["ok"]),
         "fist": best_hand(z, names, notes, ["fist"]),
+        "four": best_hand(z, names, notes, ["four"]),
+        "rock": best_hand(z, names, notes, ["rock"]),
     }
+    render(out, hands, SCENES, "camera", "timeline")
+    # Off-centre, so that the hand clearly belongs to one octave.
+    render(out, hands, KEYS, "keys", "keys-timeline", 0.68)
+
+
+def render(out, hands, scenes, clip, script, x=0.5):
     empty = hands["open"][0].resize((W, H)).filter(ImageFilter.GaussianBlur(60))
     ff = subprocess.Popen(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
-         "-r", str(FPS), "-i", "-", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "3", str(out / "camera.mjpeg")],
+         "-r", str(FPS), "-i", "-", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "3", str(out / f"{clip}.mjpeg")],
         stdin=subprocess.PIPE)
     timeline, t = [], 0.0
-    for seconds, pose, y0, y1 in SCENES:
+    for seconds, pose, y0, y1 in scenes:
         timeline.append({"start": round(t, 3), "end": round(t + seconds, 3), "pose": pose})
         t += seconds
         frames = round(seconds * FPS)
@@ -110,13 +133,13 @@ def main():
                 frame.paste(half, (0, 0))
                 frame.paste(ImageOps.mirror(half), (W // 2, 0))
             else:
-                frame = place(hands[pose], W * 0.5 + math.sin(i * 0.9) * 0.8, y, H * 0.15, (W, H))
+                frame = place(hands[pose], W * x + math.sin(i * 0.9) * 0.8, y, H * 0.15, (W, H))
             ff.stdin.write(frame.tobytes())
     ff.stdin.close()
     if ff.wait():
         sys.exit("ffmpeg failed")
-    (out / "timeline.json").write_text(json.dumps(timeline))
-    print(f"camera.mjpeg: {t:.1f} s")
+    (out / f"{script}.json").write_text(json.dumps(timeline))
+    print(f"{clip}.mjpeg: {t:.1f} s")
 
 
 main()

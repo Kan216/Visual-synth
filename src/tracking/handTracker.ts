@@ -34,7 +34,10 @@ interface Track extends TrackedHand {
   sideVotes: number;
   filters: OneEuro[];
   shapeFilters: OneEuro[];
+  fingerFilters: OneEuro[];
 }
+
+const newFingerFilters = () => Array.from({ length: 5 }, () => new OneEuro(3, 6));
 
 /**
  * Gives hands a stable identity. The model returns hands in arbitrary order and
@@ -102,6 +105,7 @@ export class HandTracker {
         sideVotes: 0,
         filters: hand.points.map(() => new OneEuro(1.6, 14)),
         shapeFilters: [new OneEuro(5, 4), new OneEuro(5, 4)],
+        fingerFilters: newFingerFilters(),
       };
       this.follow(track, hand.d, hand.points, videoAspect, t);
       this.tracks.push(track);
@@ -112,7 +116,7 @@ export class HandTracker {
 
   private follow(k: Track, d: Detection, points: number[], videoAspect: number, t: number): void {
     // After a gap the old velocity is meaningless; start smoothing afresh.
-    if (t - k.seenAt > 120) for (const f of [...k.filters, ...k.shapeFilters]) f.reset();
+    if (t - k.seenAt > 120) for (const f of [...k.filters, ...k.shapeFilters, ...k.fingerFilters]) f.reset();
     k.visible = true;
     k.seenAt = t;
     k.points = points.map((v, i) => k.filters[i].next(v, t));
@@ -122,6 +126,7 @@ export class HandTracker {
     const shape = measureHand(d.image, d.world, videoAspect);
     shape.pinchFlat = k.shapeFilters[0].next(shape.pinchFlat, t);
     shape.pinch = k.shapeFilters[1].next(shape.pinch, t);
+    shape.extension = shape.extension.map((v, i) => k.fingerFilters[i].next(v, t)) as HandShape['extension'];
     k.shape = shape;
     // Left/right is only changed after several frames agree.
     k.sideVotes = d.side === k.side ? 0 : k.sideVotes + 1;

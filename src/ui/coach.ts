@@ -1,4 +1,4 @@
-import type { TrackingFrame } from '../core/types';
+import type { PlayStyle, TrackingFrame } from '../core/types';
 
 interface Lesson {
   text: string;
@@ -7,7 +7,7 @@ interface Lesson {
 }
 
 /** Each step is finished by really doing the gesture, so nobody has to press Next. */
-const LESSONS: Lesson[] = [
+const PINCH: Lesson[] = [
   { text: 'Prop up your phone and show it one hand', done: (f) => f.hands.length > 0 },
   { text: 'Open your palm to wake the sound', done: (f) => f.hands.some((h) => h.pose === 'open') },
   { text: 'Touch your thumb and finger together to play', done: (_, seen) => seen.has('noteOn') },
@@ -19,10 +19,25 @@ const LESSONS: Lesson[] = [
   { text: 'Open your palm to play again', done: (f) => f.instrument === 'active' },
 ];
 
-const STORE = 'visual-synth.coached';
+const FINGERS: Lesson[] = [
+  { text: 'Hold up one hand, fingers straight', done: (f) => f.hands.some((h) => h.pose === 'open') },
+  { text: 'Every finger is a key. Bend one to play it', done: (_, seen) => seen.has('noteOn') },
+  { text: 'Now bend a different finger', done: (_, seen) => seen.has('high') || seen.has('low') },
+  { text: 'Add your other hand for the other octave', done: (f) => f.hands.length > 1 },
+  { text: 'Close your fist for silence', done: (_, seen) => seen.has('mute') },
+  { text: 'Open your palm to play again', done: (f) => f.instrument === 'active' },
+];
+
+const LESSONS: Record<PlayStyle, Lesson[]> = { pinch: PINCH, fingers: FINGERS };
+/** Pinch keeps the name it had before there were two styles. */
+const STORES: Record<PlayStyle, string> = {
+  pinch: 'visual-synth.coached',
+  fingers: 'visual-synth.coached.fingers',
+};
 
 /** Teaches the gestures the first time, then only speaks up when something is wrong. */
 export class Coach {
+  private style: PlayStyle = 'pinch';
   private lesson = -1;
   private seen = new Set<string>();
   private from = -1;
@@ -35,18 +50,23 @@ export class Coach {
   constructor(private readonly root: HTMLElement) {
     this.text = root.querySelector('p')!;
     this.steps = root.querySelector('.steps')!;
-    this.steps.innerHTML = '<i></i>'.repeat(LESSONS.length);
     root.querySelector('button')!.addEventListener('click', () => this.finish(false));
   }
 
   /** Begins a performance; teaches only people who have not been taught. */
   begin(): void {
     this.emptySince = performance.now();
-    if (!recall()) this.teach();
+    if (!recall(this.style)) this.teach();
     else {
       this.lesson = -1;
       this.say('');
     }
+  }
+
+  /** Which way of playing to talk about. */
+  setStyle(style: PlayStyle): void {
+    this.dismiss();
+    this.style = style;
   }
 
   /** True while there is something on screen from the coach. */
@@ -56,12 +76,14 @@ export class Coach {
 
   /** Ends the lesson, if one is running, without congratulations. */
   dismiss(): void {
-    if (this.lesson >= 0) this.finish(false);
+    this.lesson = -1;
+    delete this.root.dataset.lesson;
     this.finishedAt = -Infinity;
     this.say('');
   }
 
   teach(): void {
+    this.steps.innerHTML = '<i></i>'.repeat(LESSONS[this.style].length);
     this.enter(0);
   }
 
@@ -70,7 +92,7 @@ export class Coach {
     if (frame.hands.length) this.emptySince = now;
     if (this.lesson >= 0) {
       this.observe(frame);
-      if (LESSONS[this.lesson].done(frame, this.seen)) this.enter(this.lesson + 1);
+      if (LESSONS[this.style][this.lesson].done(frame, this.seen)) this.enter(this.lesson + 1);
       return;
     }
     if (now - this.finishedAt < 3500) return;
@@ -104,7 +126,7 @@ export class Coach {
   }
 
   private enter(index: number): void {
-    if (index >= LESSONS.length) return this.finish(true);
+    if (index >= LESSONS[this.style].length) return this.finish(true);
     this.lesson = index;
     this.seen.clear();
     this.from = -1;
@@ -112,15 +134,15 @@ export class Coach {
     [...this.steps.children].forEach((el, i) => {
       el.className = i < index ? 'done' : i === index ? 'now' : '';
     });
-    this.say(LESSONS[index].text);
+    this.say(LESSONS[this.style][index].text);
   }
 
   private finish(completed: boolean): void {
     this.lesson = -1;
     delete this.root.dataset.lesson;
     this.finishedAt = completed ? performance.now() : -Infinity;
-    this.say(completed ? 'That is everything. Try both hands' : '');
-    remember();
+    this.say(completed ? (this.style === 'pinch' ? 'That is everything. Try both hands' : 'That is everything. Play away') : '');
+    remember(this.style);
   }
 
   private say(text: string): void {
@@ -132,17 +154,17 @@ export class Coach {
   }
 }
 
-function recall(): boolean {
+function recall(style: PlayStyle): boolean {
   try {
-    return localStorage.getItem(STORE) === '1';
+    return localStorage.getItem(STORES[style]) === '1';
   } catch {
     return false;
   }
 }
 
-function remember(): void {
+function remember(style: PlayStyle): void {
   try {
-    localStorage.setItem(STORE, '1');
+    localStorage.setItem(STORES[style], '1');
   } catch {
     // Private browsing: they will simply see the tutorial again.
   }

@@ -2,6 +2,9 @@
 
 export type Pose = 'none' | 'neutral' | 'open' | 'pinch' | 'fist';
 
+/** How hands play: one note per pinch, or one note per finger. */
+export type PlayStyle = 'pinch' | 'fingers';
+
 export type Instrument = 'synth' | 'guitar';
 
 /**
@@ -39,6 +42,8 @@ export interface HandView {
   /** Index into the note ladder this hand is pointing at. */
   step: number;
   sounding: boolean;
+  /** In finger style, the note under each finger, thumb first. */
+  fingers: { step: number; down: boolean; depth: number }[] | null;
 }
 
 export type InstrumentState = 'idle' | 'active' | 'muted';
@@ -67,6 +72,7 @@ export type TrackerRequest =
   | { type: 'init'; assetBase: string }
   | { type: 'audioPort'; port: MessagePort }
   | { type: 'viewport'; viewport: Viewport }
+  | { type: 'style'; style: PlayStyle }
   | { type: 'reset' }
   | { type: 'frame'; image: ImageBitmap; time: number; capturedAt: number };
 

@@ -34,6 +34,8 @@ export interface HandShape {
   spread: number;
   /** Index tip to its own knuckle, in palm lengths. Collapses in a fist, not in a pinch. */
   indexReach: number;
+  /** Thumb to little finger: about 1 when stretched out, 0.5 when folded in. */
+  extension: [number, number, number, number, number];
 }
 
 const dist3 = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -45,6 +47,12 @@ function palmLength(w: Vec3[]): number {
 function straightness(w: Vec3[], base: number): number {
   const chain = dist3(w[base], w[base + 1]) + dist3(w[base + 1], w[base + 2]) + dist3(w[base + 2], w[base + 3]);
   return dist3(w[base], w[base + 3]) / (chain || 1e-6);
+}
+
+/** Tip to wrist, against the longest it could be. Falls whichever joint bends. */
+function extension(w: Vec3[], base: number): number {
+  const chain = dist3(w[base], w[base + 1]) + dist3(w[base + 1], w[base + 2]) + dist3(w[base + 2], w[base + 3]);
+  return dist3(w[base + 3], w[0]) / (dist3(w[base], w[0]) + chain || 1e-6);
 }
 
 /** Palm size in the image, in units of frame height. `aspect` is frame width / height. */
@@ -64,6 +72,11 @@ export function measureHand(image: Vec3[], world: Vec3[], aspect: number): HandS
     centre.y += world[i].y / 5;
     centre.z += world[i].z / 5;
   }
+  // A thumb folds sideways across the palm, so its length says little. Its
+  // distance from the little finger's knuckle does. Scaled to match the others.
+  const across =
+    (dist3(world[4], world[17]) / palm +
+      Math.hypot((image[4].x - image[17].x) * aspect, image[4].y - image[17].y) / palmSize(image, aspect)) / 2;
   const flat = Math.hypot((image[4].x - image[8].x) * aspect, image[4].y - image[8].y);
   return {
     pinch: dist3(world[4], world[8]) / palm,
@@ -71,5 +84,6 @@ export function measureHand(image: Vec3[], world: Vec3[], aspect: number): HandS
     fingers: FINGER_BASES.map((b) => straightness(world, b)) as HandShape['fingers'],
     spread: FINGER_BASES.reduce((s, b) => s + dist3(world[b + 3], centre), 0) / 4 / palm,
     indexReach: dist3(world[5], world[8]) / palm,
+    extension: [0.1 + 0.68 * across, ...FINGER_BASES.map((b) => extension(world, b))] as HandShape['extension'],
   };
 }

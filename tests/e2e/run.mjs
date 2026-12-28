@@ -12,7 +12,8 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const out = join(root, 'tests/e2e/output');
 const clip = join(out, 'camera.mjpeg');
-if (!existsSync(clip)) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
+const keysClip = join(out, 'keys.mjpeg');
+if (!existsSync(clip) || !existsSync(keysClip)) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
 const timeline = JSON.parse(readFileSync(join(out, 'timeline.json'), 'utf8'));
 const length = timeline.at(-1).end;
 
@@ -29,14 +30,14 @@ await new Promise((ok, no) => {
   server.on('exit', () => no(new Error('The preview server did not start. Is another one running?')));
 });
 
-const launch = (withCamera) =>
+const launch = (withCamera, film = clip) =>
   chromium.launch({
     args: [
       '--autoplay-policy=user-gesture-required',
       ...(withCamera
         ? [
             '--use-fake-device-for-media-stream',
-            `--use-file-for-fake-video-capture=${clip}`,
+            `--use-file-for-fake-video-capture=${film}`,
             '--use-fake-ui-for-media-stream',
           ]
         : []),
@@ -276,7 +277,68 @@ async function solo() {
   await browser.close();
 }
 
-const scenarios = { play, noCamera, fallback, solo };
+/** Fingers as keys: real folded fingers, both octaves, and a solo. */
+async function fingers() {
+  const browser = await launch(true, keysClip);
+  const context = await browser.newContext(phone);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    localStorage.setItem('visual-synth.coached', '1');
+    window.__frames = [];
+    const Real = window.Worker;
+    window.Worker = class extends Real {
+      constructor(...a) {
+        super(...a);
+        this.addEventListener('message', (e) => e.data.type === 'result' && window.__frames.push(e.data.frame));
+      }
+    };
+  });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.tap('#start');
+  await page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
+  await page.tap('#style');
+  check('fingers can be chosen, and are explained', /Fingers/.test(await page.textContent('#style')) && (await page.isVisible('#skip')));
+  await page.tap('#skip');
+
+  // Listen to one whole pass of the clip, wherever in it we came in.
+  const passed = JSON.parse(readFileSync(join(out, 'keys-timeline.json'), 'utf8')).at(-1).end;
+  await page.evaluate(() => (window.__frames = []));
+  await page.waitForFunction(() => window.__frames.some((f) => f.hands.some((h) => h.fingers?.[1].down || h.fingers?.[2].down)), null, { timeout: 20000 }).catch(() => {});
+  await page.screenshot({ path: join(out, 'fingers.png') });
+  await page.waitForTimeout(passed * 1000);
+  const frames = await page.evaluate(() => window.__frames);
+  const chords = [];
+  for (const f of frames) {
+    const steps = f.hands.flatMap((h) => (h.fingers ?? []).filter((k) => k.down).map((k) => k.step)).sort((a, b) => a - b).join('+');
+    if (steps && chords.at(-1) !== steps) chords.push(steps);
+    if (!steps) chords.push('');
+  }
+  const heard = new Set(chords);
+  const list = [...heard].filter(Boolean).join(' ');
+  check('a folded thumb plays its note alone', heard.has('4'), list);
+  check('two folded fingers play together', [...heard].some((c) => /(^|\+)1\+2(\+|$)/.test(c)), list);
+  check('each hand has its own octave', [...heard].some((c) => c.split('+').some((s) => +s >= 5) && c.split('+').some((s) => s && +s < 5)), list);
+  check('a fist still mutes', frames.some((f) => f.events.some((e) => e.type === 'mute')));
+
+  await page.tap('#solo');
+  await page.fill('#tab', 'G4 D4');
+  await page.tap('#play-solo');
+  await page.waitForFunction(() => document.querySelector('#keys .next'), null, { timeout: 15000 }).catch(() => {});
+  await page.screenshot({ path: join(out, 'fingers-solo.png') });
+  const finished = await page
+    .waitForFunction(() => /whole solo/.test(document.querySelector('#progress').textContent), null, { timeout: 25000 })
+    .then(() => true, () => false);
+  check('fingers can play a solo', finished, await page.textContent('#progress'));
+
+  await page.reload();
+  check('the choice is remembered', (await page.textContent('#style')) === 'Fingers');
+  check('no page errors in fingers', errors.length === 0, errors.join('; '));
+  await browser.close();
+}
+
+const scenarios = { play, noCamera, fallback, solo, fingers };
 const wanted = process.argv.slice(2);
 const chosen = Object.keys(scenarios).filter((name) => !wanted.length || wanted.includes(name));
 // `play` measures timing, so it gets the machine to itself. The rest can share.

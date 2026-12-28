@@ -70,3 +70,66 @@ export function fist(x = 0.5, y = 0.5): Detection {
     score: 0.95,
   };
 }
+
+/** Folds one finger of a hand by turning its joints, as tendons do. Units must be square. */
+function fold(hand: Vec3[], finger: number, k: number): Vec3[] {
+  const p = hand.map((v) => ({ ...v }));
+  const sub = (a: Vec3, b: Vec3) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+  if (finger === 0) {
+    // A thumb swings sideways, towards the ring finger's knuckle.
+    for (const [i, part] of [[2, 0.15], [3, 0.5], [4, 0.85]] as const) {
+      const d = sub(hand[13], hand[i]);
+      p[i] = { x: hand[i].x + d.x * part * k, y: hand[i].y + d.y * part * k, z: hand[i].z + d.z * part * k };
+    }
+    return p;
+  }
+  const base = 1 + finger * 4;
+  const a = sub(hand[17], hand[5]);
+  const l = Math.hypot(a.x, a.y, a.z);
+  const u = { x: a.x / l, y: a.y / l, z: a.z / l };
+  const turn = (v: Vec3, t: number): Vec3 => {
+    const [c, s] = [Math.cos(t), Math.sin(t)];
+    const dot = (u.x * v.x + u.y * v.y + u.z * v.z) * (1 - c);
+    return {
+      x: v.x * c + (u.y * v.z - u.z * v.y) * s + u.x * dot,
+      y: v.y * c + (u.z * v.x - u.x * v.z) * s + u.y * dot,
+      z: v.z * c + (u.x * v.y - u.y * v.x) * s + u.z * dot,
+    };
+  };
+  // Turn towards the palm, which faces the camera: nearer is a smaller z.
+  const along = sub(hand[base + 3], hand[base]);
+  const way = turn(along, 0.5).z < along.z ? 1 : -1;
+  let angle = 0;
+  for (let j = 1; j <= 3; j++) {
+    angle += way * k * [0.9, 1.4, 0.9][j - 1];
+    const bone = turn(sub(hand[base + j], hand[base + j - 1]), angle);
+    p[base + j] = { x: p[base + j - 1].x + bone.x, y: p[base + j - 1].y + bone.y, z: p[base + j - 1].z + bone.z };
+  }
+  return p;
+}
+
+/** A real open palm with each finger bent by 0 to 1, thumb first. */
+export function bending(bend: readonly number[], x = 0.5, sample = 3, mirrored = false): Detection {
+  const palm = realHands.palm[sample];
+  const apply = (h: Vec3[]) => bend.reduce((hand, k, f) => (k ? fold(hand, f, k) : hand), h);
+  const aspect = VIDEO_ASPECT;
+  const flip = mirrored ? -1 : 1;
+  const image = place(palm, 0, 0.5, 0.15, aspect).map((p) => ({ x: p.x * aspect * flip, y: p.y, z: p.z * aspect }));
+  return {
+    image: apply(image).map((p) => ({ x: x + p.x / aspect, y: p.y, z: p.z / aspect })),
+    world: apply(palm.world.map((p) => ({ ...p, x: p.x * flip }))),
+    side: mirrored ? 'left' : 'right',
+    score: 0.95,
+  };
+}
+
+/** Part-way between two real photos' hands. */
+export function between(from: string, to: string, k: number, i = 0, j = 0, x = 0.5): Detection {
+  const [a, b] = [realHands[from][i], realHands[to][j]];
+  return {
+    image: mix(place(a, x, 0.5, 0.15, VIDEO_ASPECT), place(b, x, 0.5, 0.15, VIDEO_ASPECT), k),
+    world: mix(a.world, b.world, k),
+    side: 'right',
+    score: 0.95,
+  };
+}

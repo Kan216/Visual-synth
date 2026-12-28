@@ -2,7 +2,8 @@ import '@fontsource-variable/figtree';
 import '@fontsource-variable/unbounded';
 import '../ui/styles.css';
 import { AudioEngine } from '../audio/engine';
-import type { Instrument, TrackingFrame } from '../core/types';
+import type { Instrument, PlayStyle, TrackingFrame } from '../core/types';
+import { FINGER_STEPS, HAND_KEYS } from '../gesture/performer';
 import { noteName, stepY } from '../music/scale';
 import { fitToLadder, readNotes, SoloGuide } from '../music/solo';
 import { Stage } from '../render/stage';
@@ -92,12 +93,14 @@ async function perform(): Promise<void> {
 
     tracking.connectAudio(audio.openPort());
     tracking.setViewport({ aspect: stage!.aspect });
+    tracking.setStyle(style);
     stage!.setVideo(camera.video);
     // Coming back from copying a tab, the solo sheet is still open. Tracking
     // starts when it closes.
     if ($('sheet').hidden) tracking.start(camera.video);
     setStatus('Looking for your hands', '');
-    coach.begin();
+    if (guide) coach.dismiss();
+    else coach.begin();
     go('studio');
     keepAwake(true);
   } catch (e) {
@@ -192,6 +195,59 @@ function choose(next: Instrument): void {
 }
 $('instrument').addEventListener('click', () => choose(instrument === 'synth' ? 'guitar' : 'synth'));
 
+/* ---------- Playing style ---------- */
+
+const STYLE_STORE = 'visual-synth.style';
+const STYLES: Record<PlayStyle, string> = { pinch: 'Pinch', fingers: 'Fingers' };
+let style: PlayStyle = 'pinch';
+
+function playWith(next: PlayStyle): void {
+  style = next;
+  tracking.setStyle(style);
+  coach.setStyle(style);
+  stage!.fingerStyle = style === 'fingers';
+  document.body.dataset.style = style;
+  $('style').textContent = STYLES[style];
+  $('style').setAttribute('aria-label', `Playing style: ${STYLES[style]}. Tap to change`);
+}
+
+$('style').addEventListener('click', () => {
+  playWith(style === 'pinch' ? 'fingers' : 'pinch');
+  try {
+    localStorage.setItem(STYLE_STORE, style);
+  } catch {
+    // The choice will not be remembered next time; nothing else changes.
+  }
+  if (guide) showTarget();
+  else coach.begin();
+});
+
+/** Two hands of fingers reach ten notes. The eleventh is played an octave down. */
+const reach = (step: number) => (style === 'fingers' && step >= FINGER_STEPS ? step - HAND_KEYS : step);
+
+/** Note names that ride on the fingertips. */
+const keys = Array.from({ length: FINGER_STEPS }, () => {
+  const el = document.createElement('span');
+  $('keys').append(el);
+  return { el, text: '', className: '' };
+});
+
+function placeKeys(): void {
+  const shown = style === 'fingers' && screen === 'studio' ? stage!.keys() : [];
+  const { clientWidth: w, clientHeight: h } = $('stage');
+  const target = guide?.target ?? null;
+  keys.forEach((key, i) => {
+    const at = shown[i];
+    key.el.style.opacity = at ? String(at.presence) : '0';
+    if (!at) return;
+    key.el.style.transform = `translate(${at.x * w}px, ${at.y * h}px) translate(-50%, -190%)`;
+    const text = noteName(LADDER[at.step]);
+    const name = at.down ? 'on' : target !== null && reach(target) === at.step ? 'next' : '';
+    if (text !== key.text) key.el.textContent = key.text = text;
+    if (name !== key.className) key.el.className = key.className = name;
+  });
+}
+
 /* ---------- Following a solo ---------- */
 
 /** Our own exercise, for trying the guide without a tab at hand. */
@@ -272,15 +328,16 @@ function follow(next: SoloGuide | null): void {
 function guideAlong(frame: TrackingFrame): void {
   if (!guide) return;
   let moved = false;
-  for (const e of frame.events) if ('step' in e && guide.hear(e.step)) moved = true;
+  for (const e of frame.events) if ('step' in e && guide.hear(e.step, reach)) moved = true;
   if (moved) showTarget();
+  else showProgress(frame);
   // Advice such as "Muted" matters more than the next note.
   $('guide').style.visibility = coach.speaking ? 'hidden' : 'visible';
 }
 
 function showTarget(): void {
   const target = guide?.target ?? null;
-  stage?.setTarget(target);
+  stage?.setTarget(target === null ? null : reach(target));
   labels.forEach((el, step) => el.toggleAttribute('data-target', step === target));
   if (!guide) return;
   const upcoming = $('upcoming');
@@ -293,13 +350,22 @@ function showTarget(): void {
     upcoming.append(el);
     previous = step;
   }
-  const done = target === null;
-  $('progress').textContent = done
-    ? 'You played the whole solo'
-    : guide.position === 0
-      ? 'Pinch on the glowing line'
-      : `${guide.position} of ${guide.steps.length}`;
+  showProgress(null);
 }
+
+function showProgress(frame: TrackingFrame | null): void {
+  if (!guide) return;
+  const { target, position, steps } = guide;
+  let text = `${position} of ${steps.length}`;
+  if (target === null) text = 'You played the whole solo';
+  else if (style === 'fingers' && frame?.hands.length && !inReach(reach(target), frame)) {
+    text = reach(target) < HAND_KEYS ? 'Move to the left half' : 'Move to the right half';
+  } else if (position === 0) text = style === 'pinch' ? 'Pinch on the glowing line' : 'Bend the glowing finger';
+  if ($('progress').textContent !== text) $('progress').textContent = text;
+}
+
+const inReach = (step: number, frame: TrackingFrame) =>
+  frame.hands.some((h) => h.fingers?.some((f) => f.step === step));
 
 /* ---------- While performing ---------- */
 
@@ -373,7 +439,9 @@ if (stage) {
   const wave = new Float32Array(1024);
   const loop = (now: number) => {
     requestAnimationFrame(loop);
-    if (!document.hidden) stage!.draw(now, screen === 'studio' && audio.readWave(wave) ? wave : null);
+    if (document.hidden) return;
+    stage!.draw(now, screen === 'studio' && audio.readWave(wave) ? wave : null);
+    placeKeys();
   };
   requestAnimationFrame(loop);
 
@@ -381,6 +449,12 @@ if (stage) {
     stage!.resize();
     tracking.setViewport({ aspect: stage!.aspect });
   }).observe($('stage'));
+
+  try {
+    if (localStorage.getItem(STYLE_STORE) === 'fingers') playWith('fingers');
+  } catch {
+    // Storage is off; start with pinching.
+  }
 
   // Load the model while the home screen is up, so that starting feels instant.
   tracking.load().catch((e) => console.warn('Will retry when the user starts', e));

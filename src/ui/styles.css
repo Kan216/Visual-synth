@@ -114,6 +114,21 @@ h1 { font-size: min(15.5vw, 11vh, 96px); font-weight: 300; line-height: 0.98; le
 
 #notes [data-target] { opacity: 1; color: #fff; transform: translateY(-50%) scale(1.7); font-weight: 650; }
 
+/* Note names on the fingertips, when fingers are keys */
+body[data-style='fingers'] #notes { display: none; }
+#keys { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+#keys span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 650;
+  text-shadow: 0 0 10px var(--night), 0 0 4px var(--night);
+}
+#keys .on, #keys .next { font-size: 30px; }
+
 #tools {
   position: absolute;
   top: calc(env(safe-area-inset-top) + 66px);

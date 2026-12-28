@@ -13,6 +13,33 @@
 A pinch also wakes the instrument the first time, so nobody is met with silence for skipping the palm.
 After a fist, only an open palm brings the sound back.
 
+## Finger keys
+
+The **Pinch / Fingers** button switches to a second style, where every finger is a key.
+
+| Gesture | Read from | Effect |
+| --- | --- | --- |
+| Bend a finger | That finger, compared with its own resting position | Note on. Bending faster is louder. Straightening releases it |
+| Several fingers | The same | A chord |
+| Left or right half of the screen | Palm position | Lower octave (A3 to G4) or higher (A4 to G5). Two hands always get one each |
+| Height | Palm position | Brightness |
+| Fist, open palm | As above | Mute, wake |
+
+Notes run low to high from left to right on screen, whichever hand it is. The top note of the ladder, A5, is out of
+reach; the solo guide accepts the A below it instead.
+
+`src/gesture/fingerKeys.ts` makes the decisions:
+
+- **Each finger has its own zero.** Its resting position is learned and followed, so curved fingers work too.
+- **Neighbours.** Bending the ring finger drags the ones beside it. A finger only counts if it bends at least 55% as
+  far as its neighbour.
+- **Fists.** Once all four fingers bend together, nothing new is pressed. If they close unevenly, a short note can still
+  slip out just before the mute.
+
+Checked by folding the fingers of 40 real hands joint by joint, at 15 and 30 fps, with jitter added: no wrong notes in
+8,000 taps, and about 67 ms from the start of a bend to the note. The misses (about 3%) were nearly all one hand, tilted
+so far that the test folds it backwards. The folding is simulated, so real playing will be less tidy than this.
+
 ## How a pose is decided
 
 `src/gesture/features.ts` reduces 21 landmarks to a few ratios of palm length, so hand size and distance from the
