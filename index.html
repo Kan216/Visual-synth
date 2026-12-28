@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#05060f" />
+    <meta name="description" content="Make music with your hands." />
+    <title>Visual Synth</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  </head>
+  <body data-screen="home">
+    <canvas id="stage" aria-hidden="true"></canvas>
+
+    <main id="home">
+      <h1>Visual<br />Synth</h1>
+      <div class="invite">
+        <p>Make music with your hands.</p>
+        <button id="start" class="primary" type="button">Start performing</button>
+        <p class="fine">
+          Your camera is only used to see your hands. The video stays on this phone and is never
+          recorded or uploaded.
+        </p>
+      </div>
+    </main>
+
+    <section id="studio" aria-label="Performance studio">
+      <header>
+        <button id="status" type="button" aria-expanded="false" aria-controls="readout">
+          <i></i><span>Starting</span>
+        </button>
+        <button id="help" class="round" type="button" aria-label="Show me the gestures">
+          <svg viewBox="0 0 24 24"><path d="M9 9.2a3 3 0 1 1 4.3 2.7c-.9.5-1.3 1-1.3 2.1M12 17.4v.1" /></svg>
+        </button>
+        <button id="close" class="round" type="button" aria-label="Stop and go back">
+          <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+        </button>
+      </header>
+      <pre id="readout" hidden></pre>
+      <div id="notes" aria-hidden="true"></div>
+      <div id="coach" role="status">
+        <p></p>
+        <div class="steps" aria-hidden="true"></div>
+        <button id="skip" type="button">Skip</button>
+      </div>
+    </section>
+
+    <section id="notice" role="alertdialog" aria-labelledby="notice-title" hidden>
+      <h2 id="notice-title"></h2>
+      <p></p>
+      <button id="retry" class="primary" type="button"></button>
+      <button id="back" type="button">Back to home</button>
+    </section>
+
+    <script type="module" src="/src/app/main.ts"></script>
+  </body>
+</html>
