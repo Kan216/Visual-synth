@@ -178,6 +178,9 @@ export class Guitar {
   private readonly amp: Amp;
   private tone = 0.5;
   private toneTarget = 0.5;
+  /** Overdrive evens out loud and soft, so the player's touch is put back after it. */
+  private touch = 0.8;
+  private touchTarget = 0.8;
 
   constructor(rate: number) {
     this.strings = Array.from({ length: 6 }, () => new PluckedString(rate));
@@ -192,6 +195,7 @@ export class Guitar {
     this.noteOff(key);
     const free = [...this.strings].sort((a, b) => +(a.key >= 0) - +(b.key >= 0) || a.level - b.level)[0];
     this.toneTarget = brightness;
+    this.touchTarget = 0.35 + 0.65 * velocity;
     free.pluck(key, midi, velocity, brightness);
   }
 
@@ -215,7 +219,8 @@ export class Guitar {
     let x = 0;
     for (const s of this.strings) x += s.next();
     this.tone += 0.0008 * (this.toneTarget - this.tone);
-    return this.amp.next(x, this.tone);
+    this.touch += 0.004 * (this.touchTarget - this.touch);
+    return this.amp.next(x, this.tone) * this.touch;
   }
 
   private held(key: number): PluckedString | undefined {

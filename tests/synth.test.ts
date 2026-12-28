@@ -78,7 +78,9 @@ describe.each(['synth', 'guitar'] as const)('%s', (instrument) => {
       const s = make(instrument);
       s.noteOn(0, 57, 0.8, b);
       render(s, 0.5);
-      return strength(render(s, 0.2), midiToHz(57) * 7);
+      const x = render(s, 0.2);
+      // Several overtones: a string can lack any one, depending on where it is picked.
+      return [7, 8, 10, 11, 12, 13].reduce((sum, n) => sum + strength(x, midiToHz(57) * n), 0);
     };
     expect(high(1)).toBeGreaterThan((instrument === 'synth' ? 8 : 2) * high(0));
   });
@@ -131,7 +133,10 @@ describe('guitar character', () => {
       s.noteOn(0, 69, v, 0.5);
       return rms(render(s, 0.25));
     };
-    expect(loud(1)).toBeGreaterThan(loud(0.55) * 1.05);
+    // Every pluck is a little different; it must hold for all of them.
+    const soft = Array.from({ length: 12 }, () => loud(0.55));
+    const hard = Array.from({ length: 12 }, () => loud(1));
+    expect(Math.min(...hard)).toBeGreaterThan(Math.max(...soft) * 1.1);
   });
 
   it('is about as loud as the synth', () => {
