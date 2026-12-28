@@ -71,6 +71,10 @@ Each phase starts when the one before works on real phones.
 
 **Phase 1, core instrument: built.** Still open: measure delay and tracking speed on real Android and iOS phones.
 
+**Lead guitar and solo guide: built early, by request.** `src/audio/guitar.ts` models plucked strings, a pickup and an
+overdriven amp behind the same commands as the synth. `src/music/solo.ts` reads tabs, fits them to the ladder and keeps
+the player's place. This is one tone played with one hand per note, not yet the full guitar mode below.
+
 **Phase 2, music engine.** A transport clock inside the audio thread, counted in samples, so nothing musical depends on
 a JavaScript timer. Commands gain an optional beat position for quantizing. `Voice` becomes one of several voice types
 behind `Synth` for the eight instruments; the drum machine and effects chain sit beside them. Swipe becomes a new
@@ -88,7 +92,7 @@ clock:
 - *Playing.* A second performer beside the current one. Left hand: string from height, fret from sideways position,
   pinch to lock. Right hand: a strum when the fingertips cross the virtual strings, with the crossing speed as
   picking strength and a dead zone plus a direction change required before the next strum.
-- *Sound.* Plucked strings by physical modelling (extended Karplus-Strong: pick position, pick noise, string damping,
-  sympathetic strings), then drive, amp and cabinet stages with oversampling. Bends, slides, vibrato and hammer-ons
+- *Sound.* The string model exists. Still to come: sympathetic strings, more tones, and separate drive, amp and
+  cabinet stages. Bends, slides, vibrato and hammer-ons
   change the length of a string that is already ringing, which samples do poorly.
 - *Switching.* Synth and guitar live in the same audio thread, so changing between them does not interrupt loops.

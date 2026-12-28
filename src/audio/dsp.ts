@@ -4,6 +4,9 @@
  * measured in tests.
  */
 
+import type { Instrument } from '../core/types';
+import { Guitar } from './guitar';
+
 const TAU = Math.PI * 2;
 
 export const midiToHz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
@@ -246,18 +249,29 @@ export class Synth {
   private readonly voices: Voice[];
   private readonly echo: Echo;
   private readonly hall: Hall;
+  private readonly guitar: Guitar;
+  private instrument: Instrument = 'synth';
 
   constructor(readonly rate: number) {
     this.voices = Array.from({ length: VOICES }, () => new Voice(rate));
     this.echo = new Echo(rate, 0.33);
     this.hall = new Hall(rate, 2.4);
+    this.guitar = new Guitar(rate);
   }
 
   get heldCount(): number {
-    return this.voices.reduce((n, v) => n + (v.key >= 0 ? 1 : 0), 0);
+    return this.guitar.heldCount + this.voices.reduce((n, v) => n + (v.key >= 0 ? 1 : 0), 0);
+  }
+
+  /** Held notes let go; their tails and echoes ring on under the new instrument. */
+  play(instrument: Instrument): void {
+    if (instrument === this.instrument) return;
+    this.allOff();
+    this.instrument = instrument;
   }
 
   noteOn(key: number, midi: number, velocity: number, brightness: number): void {
+    if (this.instrument === 'guitar') return this.guitar.noteOn(key, midi, velocity, brightness);
     this.noteOff(key);
     const idle = this.voices.find((v) => v.stage === 'off');
     const quietest = () =>
@@ -266,18 +280,22 @@ export class Synth {
   }
 
   noteGlide(key: number, midi: number): void {
+    this.guitar.noteGlide(key, midi);
     this.held(key)?.slideTo(midi);
   }
 
   noteShape(key: number, brightness: number): void {
+    this.guitar.noteShape(key, brightness);
     this.held(key)?.shape(brightness);
   }
 
   noteOff(key: number): void {
+    this.guitar.noteOff(key);
     this.held(key)?.release();
   }
 
   allOff(): void {
+    this.guitar.allOff();
     for (const v of this.voices) v.release();
   }
 
@@ -285,7 +303,7 @@ export class Synth {
     for (let i = 0; i < left.length; i++) {
       let dry = 0;
       for (const v of this.voices) dry += v.next();
-      dry *= 0.34;
+      dry = dry * 0.34 + this.guitar.next() * 0.2;
       this.echo.next(dry * 0.32);
       this.hall.next(dry * 0.16 + (this.echo.outL + this.echo.outR) * 0.06);
       left[i] = softLimit(dry + this.echo.outL + this.hall.outL * 0.5);

@@ -29,9 +29,15 @@ function strength(x: Float32Array, hz: number): number {
   return Math.sqrt(Math.max(0, a * a + b * b - c * a * b)) / x.length;
 }
 
-describe('synth', () => {
+const make = (instrument: 'synth' | 'guitar') => {
+  const s = new Synth(RATE);
+  s.play(instrument);
+  return s;
+};
+
+describe.each(['synth', 'guitar'] as const)('%s', (instrument) => {
   it('is silent until played, and again after the tail', () => {
-    const s = new Synth(RATE);
+    const s = make(instrument);
     expect(rms(render(s, 0.2))).toBe(0);
     s.noteOn(0, 69, 0.8, 0.5);
     expect(rms(render(s, 0.5))).toBeGreaterThan(0.05);
@@ -41,7 +47,7 @@ describe('synth', () => {
   });
 
   it.each([57, 64, 69, 81])('plays MIDI %i in tune', (midi) => {
-    const s = new Synth(RATE);
+    const s = make(instrument);
     s.noteOn(0, midi, 0.8, 0.5);
     render(s, 0.05);
     const x = render(s, 0.3);
@@ -51,14 +57,14 @@ describe('synth', () => {
   });
 
   it('is heard within 5 ms of the command', () => {
-    const s = new Synth(RATE);
+    const s = make(instrument);
     s.noteOn(0, 69, 0.8, 0.5);
     const first = render(s, 0.005);
     expect(Math.max(...first.map(Math.abs))).toBeGreaterThan(0.05);
   });
 
   it('glides to a new note', () => {
-    const s = new Synth(RATE);
+    const s = make(instrument);
     s.noteOn(0, 57, 0.8, 0.5);
     render(s, 0.3);
     s.noteGlide(0, 64);
@@ -69,16 +75,16 @@ describe('synth', () => {
 
   it('gets brighter to the right', () => {
     const high = (b: number) => {
-      const s = new Synth(RATE);
+      const s = make(instrument);
       s.noteOn(0, 57, 0.8, b);
       render(s, 0.5);
       return strength(render(s, 0.2), midiToHz(57) * 7);
     };
-    expect(high(1)).toBeGreaterThan(8 * high(0));
+    expect(high(1)).toBeGreaterThan((instrument === 'synth' ? 8 : 2) * high(0));
   });
 
   it('does not click on release or when a note is replayed', () => {
-    const s = new Synth(RATE);
+    const s = make(instrument);
     s.noteOn(0, 57, 0.8, 0.3);
     render(s, 0.6);
     const steady = biggestJump(render(s, 0.2));
@@ -87,7 +93,7 @@ describe('synth', () => {
   });
 
   it('never clips or breaks under far too many notes', () => {
-    const s = new Synth(RATE);
+    const s = make(instrument);
     const all: number[] = [];
     for (let i = 0; i < 60; i++) {
       s.noteOn(i % 12, 45 + ((i * 7) % 48), 1, (i % 5) / 4);
@@ -99,11 +105,50 @@ describe('synth', () => {
   });
 
   it('runs far faster than real time', () => {
-    const s = new Synth(RATE);
+    const s = make(instrument);
     for (let i = 0; i < 8; i++) s.noteOn(i, 57 + i, 1, 1);
     render(s, 0.5);
     const start = performance.now();
     render(s, 2);
     expect(performance.now() - start).toBeLessThan(500);
+  });
+});
+
+describe('guitar character', () => {
+  it('has a pick attack, then sustains', () => {
+    const s = make('guitar');
+    s.noteOn(0, 69, 0.9, 0.5);
+    const early = rms(render(s, 0.3));
+    render(s, 1.7);
+    const late = rms(render(s, 0.3));
+    expect(late).toBeGreaterThan(early * 0.35);
+    expect(late).toBeLessThan(early);
+  });
+
+  it('answers to how hard it is played', () => {
+    const loud = (v: number) => {
+      const s = make('guitar');
+      s.noteOn(0, 69, v, 0.5);
+      return rms(render(s, 0.25));
+    };
+    expect(loud(1)).toBeGreaterThan(loud(0.55) * 1.05);
+  });
+
+  it('is about as loud as the synth', () => {
+    const loud = (i: 'synth' | 'guitar') => {
+      const s = make(i);
+      s.noteOn(0, 69, 0.8, 0.5);
+      return rms(render(s, 0.6));
+    };
+    const ratio = loud('guitar') / loud('synth');
+    expect(ratio).toBeGreaterThan(0.6);
+    expect(ratio).toBeLessThan(1.6);
+  });
+
+  it('lets go of held notes when the instrument changes', () => {
+    const s = make('guitar');
+    s.noteOn(0, 69, 0.8, 0.5);
+    s.play('synth');
+    expect(s.heldCount).toBe(0);
   });
 });

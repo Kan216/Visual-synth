@@ -35,12 +35,35 @@
           <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
         </button>
       </header>
+      <div id="tools">
+        <button id="instrument" type="button" aria-label="Instrument: Synth. Tap to change">Synth</button>
+        <button id="solo" type="button">Solo</button>
+      </div>
       <pre id="readout" hidden></pre>
       <div id="notes" aria-hidden="true"></div>
       <div id="coach" role="status">
         <p></p>
         <div class="steps" aria-hidden="true"></div>
         <button id="skip" type="button">Skip</button>
+      </div>
+      <div id="guide" hidden>
+        <p id="upcoming"></p>
+        <p id="progress" role="status"></p>
+        <button id="again" type="button">Start over</button>
+        <button id="stop-guide" type="button">Stop guide</button>
+      </div>
+    </section>
+
+    <section id="sheet" role="dialog" aria-labelledby="sheet-title" hidden>
+      <h2 id="sheet-title">Play a solo</h2>
+      <p>Paste a guitar tab, or type note names like A C D. The app lights up one note at a time and waits for you.</p>
+      <textarea id="tab" rows="7" spellcheck="false" autocapitalize="off" autocomplete="off"
+        aria-label="Guitar tab or note names" aria-describedby="fit"></textarea>
+      <p id="fit" role="status"></p>
+      <button id="play-solo" class="primary" type="button">Play it on guitar</button>
+      <div class="pair">
+        <button id="lick" type="button">Use a practice lick</button>
+        <button id="cancel-solo" type="button">Cancel</button>
       </div>
     </section>
 

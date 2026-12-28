@@ -2,8 +2,9 @@ import '@fontsource-variable/figtree';
 import '@fontsource-variable/unbounded';
 import '../ui/styles.css';
 import { AudioEngine } from '../audio/engine';
-import type { TrackingFrame } from '../core/types';
+import type { Instrument, TrackingFrame } from '../core/types';
 import { noteName, stepY } from '../music/scale';
+import { fitToLadder, readNotes, SoloGuide } from '../music/solo';
 import { Stage } from '../render/stage';
 import { Camera, CameraError, type CameraProblem } from '../tracking/camera';
 import { TrackingClient } from '../tracking/client';
@@ -92,7 +93,9 @@ async function perform(): Promise<void> {
     tracking.connectAudio(audio.openPort());
     tracking.setViewport({ aspect: stage!.aspect });
     stage!.setVideo(camera.video);
-    tracking.start(camera.video);
+    // Coming back from copying a tab, the solo sheet is still open. Tracking
+    // starts when it closes.
+    if ($('sheet').hidden) tracking.start(camera.video);
     setStatus('Looking for your hands', '');
     coach.begin();
     go('studio');
@@ -127,16 +130,25 @@ function halt(): void {
   startButton.textContent = 'Start performing';
 }
 
+/** Back to the home screen, forgetting the solo in progress. */
+function leave(): void {
+  halt();
+  $('sheet').hidden = true;
+  follow(null);
+  go('home');
+}
+
 startButton.addEventListener('click', perform);
 $('close').addEventListener('click', () => {
-  halt();
-  go('home');
+  leave();
 });
 $('back').addEventListener('click', () => {
-  halt();
-  go('home');
+  leave();
 });
-$('help').addEventListener('click', () => coach.teach());
+$('help').addEventListener('click', () => {
+  follow(null);
+  coach.teach();
+});
 
 camera.onLost = () => {
   if (screen !== 'studio') return;
@@ -167,6 +179,128 @@ async function keepAwake(on: boolean): Promise<void> {
   }
 }
 
+/* ---------- Instrument ---------- */
+
+const NAMES: Record<Instrument, string> = { synth: 'Synth', guitar: 'Guitar' };
+let instrument: Instrument = 'synth';
+
+function choose(next: Instrument): void {
+  instrument = next;
+  audio.send({ type: 'instrument', instrument });
+  $('instrument').textContent = NAMES[instrument];
+  $('instrument').setAttribute('aria-label', `Instrument: ${NAMES[instrument]}. Tap to change`);
+}
+$('instrument').addEventListener('click', () => choose(instrument === 'synth' ? 'guitar' : 'synth'));
+
+/* ---------- Following a solo ---------- */
+
+/** Our own exercise, for trying the guide without a tab at hand. */
+const PRACTICE_LICK = 'A4 C5 D5 E5 D5 C5 A4 G4 E4 G4 A4 C5 A4 G4 E4 D4 C4 D4 E4 G4 A4';
+const STORE = 'visual-synth.solo';
+const tab = $<HTMLTextAreaElement>('tab');
+const playSolo = $<HTMLButtonElement>('play-solo');
+let guide: SoloGuide | null = null;
+
+function readSolo() {
+  const notes = readNotes(tab.value);
+  const solo = fitToLadder(notes, LADDER);
+  playSolo.disabled = notes.length === 0;
+  const lines: string[] = [];
+  if (notes.length) {
+    lines.push(`${notes.length} ${notes.length === 1 ? 'note' : 'notes'} found.`);
+    if (solo.bent) lines.push(`${solo.bent} not on your ladder, so the closest note is used.`);
+    else lines.push('All of them are on your ladder.');
+    if (solo.shift % 12) {
+      const by = Math.abs(solo.shift);
+      lines.push(
+        `Moved ${solo.shift > 0 ? 'up' : 'down'} ${by} ${by === 1 ? 'semitone' : 'semitones'} to fit, so it will not match the recording's key.`,
+      );
+    } else if (solo.shift) lines.push('Moved by whole octaves, so it stays in the same key.');
+  } else if (tab.value.trim()) {
+    lines.push('No notes found. A tab needs all six string lines, in standard tuning.');
+  }
+  $('fit').textContent = lines.join(' ');
+  return solo;
+}
+
+/** Tracking rests while the sheet is open, so that typing does not play notes. */
+function openSheet(): void {
+  tracking.stop();
+  try {
+    tab.value ||= localStorage.getItem(STORE) ?? '';
+  } catch {
+    // Storage is off; start with an empty box.
+  }
+  readSolo();
+  $('sheet').hidden = false;
+}
+
+function closeSheet(): void {
+  tab.blur();
+  $('sheet').hidden = true;
+  if (screen === 'studio') tracking.start(camera.video);
+}
+
+$('solo').addEventListener('click', openSheet);
+$('cancel-solo').addEventListener('click', closeSheet);
+tab.addEventListener('input', readSolo);
+$('lick').addEventListener('click', () => {
+  tab.value = PRACTICE_LICK;
+  readSolo();
+});
+playSolo.addEventListener('click', () => {
+  const { steps } = readSolo();
+  try {
+    localStorage.setItem(STORE, tab.value);
+  } catch {
+    // It will not be remembered next time; nothing else changes.
+  }
+  coach.dismiss();
+  choose('guitar');
+  follow(new SoloGuide(steps));
+  closeSheet();
+});
+$('again').addEventListener('click', () => guide && follow(new SoloGuide(guide.steps)));
+$('stop-guide').addEventListener('click', () => follow(null));
+
+function follow(next: SoloGuide | null): void {
+  guide = next;
+  $('guide').hidden = !guide;
+  showTarget();
+}
+
+function guideAlong(frame: TrackingFrame): void {
+  if (!guide) return;
+  let moved = false;
+  for (const e of frame.events) if ('step' in e && guide.hear(e.step)) moved = true;
+  if (moved) showTarget();
+  // Advice such as "Muted" matters more than the next note.
+  $('guide').style.visibility = coach.speaking ? 'hidden' : 'visible';
+}
+
+function showTarget(): void {
+  const target = guide?.target ?? null;
+  stage?.setTarget(target);
+  labels.forEach((el, step) => el.toggleAttribute('data-target', step === target));
+  if (!guide) return;
+  const upcoming = $('upcoming');
+  upcoming.replaceChildren();
+  let previous = guide.steps[guide.position - 1];
+  for (const step of guide.steps.slice(guide.position, guide.position + 6)) {
+    const el = document.createElement('span');
+    const way = previous === undefined ? '' : step > previous ? '↑' : step < previous ? '↓' : '•';
+    el.textContent = way + noteName(LADDER[step]);
+    upcoming.append(el);
+    previous = step;
+  }
+  const done = target === null;
+  $('progress').textContent = done
+    ? 'You played the whole solo'
+    : guide.position === 0
+      ? 'Pinch on the glowing line'
+      : `${guide.position} of ${guide.steps.length}`;
+}
+
 /* ---------- While performing ---------- */
 
 let frames = 0;
@@ -179,6 +313,7 @@ tracking.onFrame = (frame) => {
   if (screen !== 'studio') return;
   stage!.show(frame);
   coach.update(frame);
+  guideAlong(frame);
   showNotes(frame);
   if (!audio.running) setStatus('Tap to turn the sound back on', 'muted');
   else if (frame.instrument === 'muted') setStatus('Muted', 'muted');

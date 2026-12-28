@@ -222,7 +222,61 @@ async function fallback() {
   await browser.close();
 }
 
-const scenarios = { play, noCamera, fallback };
+/** Pasting a solo, leaving to copy it, and then playing it on guitar with real hands. */
+async function solo() {
+  const browser = await launch(true);
+  const page = await (await browser.newContext(phone)).newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const read = AnalyserNode.prototype.getFloatTimeDomainData;
+    AnalyserNode.prototype.getFloatTimeDomainData = function (b) {
+      read.call(this, b);
+      if (b.some((v) => Math.abs(v) > 0.05)) window.__heard = true;
+    };
+  });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.tap('#start');
+  await page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
+  await page.tap('#solo');
+  await page.fill('#tab', 'not a solo');
+  check('nonsense cannot be played', await page.isDisabled('#play-solo'));
+
+  // The clip's third pinch slides up through exactly these notes. As a tab,
+  // written an octave lower, so it also has to be moved.
+  await page.fill('#tab', ['e|---------|', 'B|---------|', 'G|-------5-|', 'D|-2-5-7---|', 'A|---------|', 'E|---------|'].join('\n'));
+  const fit = await page.textContent('#fit');
+  check('a tab is read and fitted', /4 notes found/.test(fit) && /same key/.test(fit), fit);
+  await page.screenshot({ path: join(out, 'solo-sheet.png') });
+
+  const hide = (hidden) =>
+    page.evaluate((h) => {
+      Object.defineProperty(document, 'hidden', { value: h, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  await hide(true);
+  await hide(false);
+  await page.tap('#retry');
+  await page.waitForSelector('body[data-screen=studio]', { timeout: 20000 });
+  check('the solo is still there after leaving the app', await page.isVisible('#sheet'));
+
+  await page.evaluate(() => (window.__heard = false));
+  await page.tap('#play-solo');
+  check('it switches to guitar', (await page.textContent('#instrument')) === 'Guitar');
+  await page.waitForFunction(() => /[1-3] of 4/.test(document.querySelector('#progress').textContent), null, { timeout: 25000 }).catch(() => {});
+  await page.screenshot({ path: join(out, 'solo-playing.png') });
+  const finished = await page
+    .waitForFunction(() => /whole solo/.test(document.querySelector('#progress').textContent), null, { timeout: 25000 })
+    .then(() => true, () => false);
+  check('hands can play it to the end', finished && (await page.evaluate(() => window.__heard)), await page.textContent('#progress'));
+  await page.tap('#stop-guide');
+  await page.tap('#instrument');
+  check('the guide closes and the synth comes back', (await page.isHidden('#guide')) && (await page.textContent('#instrument')) === 'Synth');
+  check('no page errors in solo', errors.length === 0, errors.join('; '));
+  await browser.close();
+}
+
+const scenarios = { play, noCamera, fallback, solo };
 const wanted = process.argv.slice(2);
 const chosen = Object.keys(scenarios).filter((name) => !wanted.length || wanted.includes(name));
 // `play` measures timing, so it gets the machine to itself. The rest can share.

@@ -1,5 +1,5 @@
 import type { HandView, StageEvent, TrackingFrame } from '../core/types';
-import { LADDER_BOTTOM, LADDER_TOP } from '../music/scale';
+import { LADDER_BOTTOM, LADDER_TOP, stepY } from '../music/scale';
 import { program, stream, target, texture } from './gl';
 import * as S from './shaders';
 
@@ -54,6 +54,7 @@ export class Stage {
   private mutedTarget = 0;
   private level = 0;
   private then = 0;
+  private target: number | null = null;
   private flip = 0;
   private slow = 0;
   private ratio = Math.min(devicePixelRatio || 1, 2);
@@ -103,6 +104,11 @@ export class Stage {
       this.actors.clear();
       this.mutedTarget = 0;
     }
+  }
+
+  /** Points out one step of the ladder as the next to play, or none. */
+  setTarget(step: number | null): void {
+    this.target = step;
   }
 
   /** Takes in a tracking result. */
@@ -222,6 +228,7 @@ export class Stage {
     p.dots.clear();
     this.drawWave(wave, time, aspect);
     for (const a of this.actors.values()) this.drawHand(a, wave, aspect);
+    this.drawTarget(time, aspect);
     for (const q of this.particles) {
       const k = 1 - q.age / q.life;
       p.dots.push(q.x, q.y, q.size * (0.5 + k * 0.5), ...q.c, k * k);
@@ -287,13 +294,17 @@ export class Stage {
     });
     gl.uniform4fv(b.at('pulses[0]'), pulses);
     gl.uniform3fv(b.at('tints[0]'), tints);
-    const lanes = new Float32Array(8);
-    const laneTints = new Float32Array(6);
+    const lanes = new Float32Array(12);
+    const laneTints = new Float32Array(9);
     [...this.actors.values()].slice(0, 2).forEach((a, i) => {
       const glow = a.presence * (0.22 + a.glow * 0.9) * (1 - this.muted);
       lanes.set([a.hand.step, glow, tipX(a), 0], i * 4);
       laneTints.set(a.c, i * 3);
     });
+    if (this.target !== null) {
+      lanes.set([this.target, 0.55 + 0.25 * Math.sin(time * 6), 0.5, 1], 8);
+      laneTints.set(pitchColour(this.target / (this.steps - 1)), 6);
+    }
     gl.uniform4fv(b.at('lanes[0]'), lanes);
     gl.uniform3fv(b.at('laneTints[0]'), laneTints);
     gl.bindVertexArray(empty);
@@ -356,12 +367,20 @@ export class Stage {
         const r = a.hand.size * 0.42 + wave[i * 5] * Math.sin((i / n) * Math.PI) * 0.06;
         return [x + (Math.cos(t) * r) / aspect, y + Math.sin(t) * r];
       };
-      let last = at(0);
-      for (let i = 1; i <= n; i++) {
-        const next = at(i % n);
-        this.segment(last[0], last[1], next[0], next[1], 0.009, a.c, a.glow * dim * 0.9, aspect);
-        last = next;
-      }
+      const ring = Array.from({ length: n + 1 }, (_, i) => at(i % n));
+      this.path(ring, 0.009, a.c, () => a.glow * dim * 0.9, aspect);
+    }
+  }
+
+  /** Shows the way from the player's fingertips to the next note. */
+  private drawTarget(time: number, aspect: number): void {
+    if (this.target === null) return;
+    const y = stepY(this.target, this.steps);
+    const c = pitchColour(this.target / (this.steps - 1));
+    for (const a of this.actors.values()) {
+      const near = Math.abs(tipY(a) - y) < (LADDER_BOTTOM - LADDER_TOP) / this.steps / 2;
+      if (!near) this.segment(tipX(a), tipY(a), tipX(a), y, 0.004, c, a.presence * 0.5, aspect);
+      this.parts.dots.push(tipX(a), y, 0.05 + 0.012 * Math.sin(time * 6), ...c, a.presence);
     }
   }
 
@@ -371,19 +390,36 @@ export class Stage {
     const idle = 1 - this.presence;
     const base = 0.8 - idle * 0.26;
     const colours: RGB[] = [PALETTE[1], PALETTE[2], PALETTE[3]];
-    for (let line = 0; line < (idle > 0.02 ? 3 : 1); line++) {
-      const strength = line === 0 ? 0.5 + idle * 0.4 : idle * 0.6;
-      let lx = 0, ly = base;
+    for (let k = 0; k < (idle > 0.02 ? 3 : 1); k++) {
+      const strength = k === 0 ? 0.5 + idle * 0.4 : idle * 0.6;
+      const taper = (i: number) => Math.sin((i / n) * Math.PI) ** 1.5;
+      const line: number[][] = [];
       for (let i = 0; i <= n; i++) {
         const u = i / n;
-        const taper = Math.sin(u * Math.PI) ** 1.5;
         const swell =
-          Math.sin(u * 7 + time * (0.7 + line * 0.23) + line * 1.9) *
-          Math.sin(u * 3.1 - time * 0.43 + line) * 0.085 * idle;
-        const y = base + (swell + (wave ? wave[i * 6] * 0.075 : 0)) * taper;
-        if (i > 0) this.segment(lx, ly, u, y, 0.01, colours[line], strength * (0.15 + taper * 0.85), aspect);
-        [lx, ly] = [u, y];
+          Math.sin(u * 7 + time * (0.7 + k * 0.23) + k * 1.9) *
+          Math.sin(u * 3.1 - time * 0.43 + k) * 0.085 * idle;
+        const y = base + (swell + (wave ? wave[i * 6] * 0.075 : 0)) * taper(i);
+        line.push([u, y]);
       }
+      this.path(line, 0.01, colours[k], (i) => strength * (0.15 + taper(i) * 0.85), aspect);
+    }
+  }
+
+  /** A line through many points. Neighbours share their corners, so no seams show. */
+  private path(points: number[][], w: number, c: RGB, alpha: (i: number) => number, aspect: number): void {
+    const { lines } = this.parts;
+    const edge = points.map(([x, y], i) => {
+      const a = points[Math.max(0, i - 1)], b = points[Math.min(points.length - 1, i + 1)];
+      const dx = (b[0] - a[0]) * aspect, dy = b[1] - a[1];
+      const l = Math.hypot(dx, dy) || 1e-6;
+      return [x, y, ((-dy / l) * w) / aspect, (dx / l) * w, alpha(i)];
+    });
+    const v = (e: number[], s: number) => lines.push(e[0] + e[2] * s, e[1] + e[3] * s, s, c[0], c[1], c[2], e[4]);
+    for (let i = 1; i < edge.length; i++) {
+      const [m, n] = [edge[i - 1], edge[i]];
+      v(m, -1); v(m, 1); v(n, -1);
+      v(n, -1); v(m, 1); v(n, 1);
     }
   }
 

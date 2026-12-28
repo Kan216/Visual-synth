@@ -49,6 +49,9 @@ class SynthProcessor extends AudioWorkletProcessor {
         case 'noteOff':
           this.synth.noteOff(c.key);
           break;
+        case 'instrument':
+          this.synth.play(c.instrument);
+          break;
         case 'allOff':
           this.synth.allOff();
           break;

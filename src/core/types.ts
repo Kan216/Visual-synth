@@ -2,6 +2,8 @@
 
 export type Pose = 'none' | 'neutral' | 'open' | 'pinch' | 'fist';
 
+export type Instrument = 'synth' | 'guitar';
+
 /**
  * Commands understood by the audio thread. `key` identifies who is holding the
  * note (one per tracked hand), so two hands never cut each other off.
@@ -11,7 +13,8 @@ export type AudioCommand =
   | { type: 'noteGlide'; key: number; midi: number }
   | { type: 'noteShape'; key: number; brightness: number }
   | { type: 'noteOff'; key: number }
-  | { type: 'allOff' };
+  | { type: 'allOff' }
+  | { type: 'instrument'; instrument: Instrument };
 
 /**
  * A hand as the renderer sees it. Coordinates are "stage" coordinates: 0..1

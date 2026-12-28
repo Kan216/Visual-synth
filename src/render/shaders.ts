@@ -32,8 +32,8 @@ uniform sampler2D video, trail;
 uniform float time, aspect, videoAspect, presence, level, muted, ladder, top, bottom;
 uniform vec4 pulses[${PULSES}];   // x, y, age, strength
 uniform vec3 tints[${PULSES}];
-uniform vec4 lanes[2];            // step, glow, tip x, unused
-uniform vec3 laneTints[2];
+uniform vec4 lanes[3];            // step, glow, tip x, 1 to light the whole width
+uniform vec3 laneTints[3];
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
 
@@ -84,9 +84,9 @@ void main() {
     float s = (bottom - uv.y) / (bottom - top) * ladder;
     float line = exp(-pow((fract(s) - .5) / ladder * (bottom - top) * 900., 2.));
     c += vec3(.35, .42, .8) * line * .1 * presence;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
       float here = step(abs(floor(s) - lanes[i].x), .1) * lanes[i].y;
-      float near = exp(-abs(uv.x - lanes[i].z) * 3.2);
+      float near = max(lanes[i].w, exp(-abs(uv.x - lanes[i].z) * 3.2));
       c += laneTints[i] * here * (line * .85 + .13) * (.25 + near);
     }
   }

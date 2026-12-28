@@ -49,6 +49,18 @@ export class Coach {
     }
   }
 
+  /** True while there is something on screen from the coach. */
+  get speaking(): boolean {
+    return this.shown !== '';
+  }
+
+  /** Ends the lesson, if one is running, without congratulations. */
+  dismiss(): void {
+    if (this.lesson >= 0) this.finish(false);
+    this.finishedAt = -Infinity;
+    this.say('');
+  }
+
   teach(): void {
     this.enter(0);
   }

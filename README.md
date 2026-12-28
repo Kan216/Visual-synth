@@ -15,6 +15,15 @@ What comes next is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#roadmap).
 
 Each hand plays its own note. Details and tuning are in [docs/GESTURES.md](docs/GESTURES.md).
 
+## Play a solo
+
+Tap **Solo**, then paste a guitar tab (six lines, standard tuning) or type note names such as `A4 C5 D5`. The app moves
+it to fit the notes on the ladder, tells you if any note had to be approximated, and switches to the electric guitar.
+Then it lights one note at a time and waits for you to pinch or slide to it. Tabs do not carry rhythm, so the timing is
+yours. No songs are included; use tabs you have the right to use.
+
+The **Synth / Guitar** button changes instrument at any time.
+
 ## Run it
 
 Needs Node 22 or newer.
