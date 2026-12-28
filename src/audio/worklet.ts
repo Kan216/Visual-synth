@@ -1,5 +1,5 @@
 import type { AudioCommand } from '../core/types';
-import { Synth } from './dsp';
+import { Band } from './band';
 
 // The audio thread's globals, which TypeScript's DOM library does not include.
 declare const sampleRate: number;
@@ -10,63 +10,49 @@ declare class AudioWorkletProcessor {
 declare function registerProcessor(name: string, ctor: unknown): void;
 
 /**
- * While a note is held the tracker sends a message for every camera frame. If
- * they stop, tracking has died, and the note must not drone on forever.
+ * While tracking runs it sends something for every camera frame. If that
+ * stops, tracking has died, and a held note must not drone on forever.
  */
 const SILENT_TRACKER_S = 1.5;
 
-class SynthProcessor extends AudioWorkletProcessor {
-  private readonly synth = new Synth(sampleRate);
-  private lastCommandAt = 0;
+class BandProcessor extends AudioWorkletProcessor {
+  private readonly band = new Band(sampleRate);
+  private lastHeardAt = 0;
+  private busy = 0;
+  private since = 0;
 
   constructor() {
     super();
+    this.band.onReport = (report) => this.port.postMessage(report);
     // The tracker thread's end of a direct channel arrives here once, so notes
     // go from tracking to audio without passing through the UI thread.
     this.port.onmessage = (e: MessageEvent) => {
       if (e.data?.type === 'connect') {
         const port = e.data.port as MessagePort;
-        port.onmessage = (m: MessageEvent<AudioCommand[]>) => this.run(m.data);
+        port.onmessage = (m: MessageEvent<AudioCommand[]>) => {
+          this.lastHeardAt = currentTime;
+          for (const c of m.data) this.band.run(c);
+        };
       } else {
-        this.run([e.data as AudioCommand]);
+        this.band.run(e.data as AudioCommand);
       }
     };
   }
 
-  private run(commands: AudioCommand[]): void {
-    this.lastCommandAt = currentTime;
-    for (const c of commands) {
-      switch (c.type) {
-        case 'noteOn':
-          this.synth.noteOn(c.key, c.midi, c.velocity, c.brightness);
-          break;
-        case 'noteGlide':
-          this.synth.noteGlide(c.key, c.midi);
-          break;
-        case 'noteShape':
-          this.synth.noteShape(c.key, c.brightness);
-          break;
-        case 'noteOff':
-          this.synth.noteOff(c.key);
-          break;
-        case 'instrument':
-          this.synth.play(c.instrument);
-          break;
-        case 'allOff':
-          this.synth.allOff();
-          break;
-      }
-    }
-  }
-
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     const [left, right] = outputs[0];
-    if (this.synth.heldCount > 0 && currentTime - this.lastCommandAt > SILENT_TRACKER_S) {
-      this.synth.allOff();
+    if (this.band.heldCount > 0 && currentTime - this.lastHeardAt > SILENT_TRACKER_S) this.band.releaseLive();
+    // The clock here only counts whole milliseconds, which averages out.
+    const before = Date.now();
+    if (left) this.band.render(left, right ?? new Float32Array(left.length));
+    this.busy += Date.now() - before;
+    if (currentTime - this.since >= 2) {
+      this.port.postMessage({ type: 'load', share: this.busy / 1000 / (currentTime - this.since) });
+      this.busy = 0;
+      this.since = currentTime;
     }
-    if (left) this.synth.render(left, right ?? left);
     return true;
   }
 }
 
-registerProcessor('visual-synth', SynthProcessor);
+registerProcessor('visual-synth', BandProcessor);

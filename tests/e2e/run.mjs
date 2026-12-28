@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { cpus } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,8 +13,9 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const out = join(root, 'tests/e2e/output');
 const clip = join(out, 'camera.mjpeg');
-const keysClip = join(out, 'keys.mjpeg');
-if (!existsSync(clip) || !existsSync(keysClip)) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
+const film = (name) => join(out, `${name}.mjpeg`);
+const keysClip = film('keys');
+if (!['camera', 'keys', 'moves', 'guitar'].every((n) => existsSync(film(n)))) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
 const timeline = JSON.parse(readFileSync(join(out, 'timeline.json'), 'utf8'));
 const length = timeline.at(-1).end;
 
@@ -49,6 +51,47 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? '  ok  ' : ' FAIL '} ${name}${detail ? `  (${detail})` : ''}`);
   if (!ok) failures.push(name);
 };
+
+/** Listens in from outside: tracking results in __frames, and __heard when there is sound. */
+const spy = (taught) => {
+  if (taught) for (const way of ['', '.fingers', '.split', '.easy', '.chord', '.lead']) localStorage.setItem('visual-synth.coached' + way, '1');
+  window.__frames = [];
+  const Real = window.Worker;
+  window.Worker = class extends Real {
+    constructor(...a) {
+      super(...a);
+      this.addEventListener('message', (e) => e.data.type === 'result' && window.__frames.push(e.data.frame));
+    }
+  };
+  const read = AnalyserNode.prototype.getFloatTimeDomainData;
+  AnalyserNode.prototype.getFloatTimeDomainData = function (b) {
+    read.call(this, b);
+    if (b.some((v) => Math.abs(v) > 0.03)) window.__heard = true;
+  };
+};
+async function openPage(browser, name, taught = true) {
+  const page = await (await browser.newContext(phone)).newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(spy, taught);
+  await page.goto(`http://localhost:${PORT}/`);
+  const press = (text) => page.getByRole('button', { name: text, exact: true }).first().tap({ timeout: 8000 });
+  return {
+    page, press,
+    start: async () => {
+      await page.tap('#start');
+      await page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
+    },
+    panel: (which) => page.tap(`[data-panel=${which}]`),
+    heard: async (timeout = 6000) => {
+      await page.evaluate(() => (window.__heard = false));
+      return page.waitForFunction(() => window.__heard, null, { timeout }).then(() => true, () => false);
+    },
+    until: (fn, arg, timeout = 15000) => page.waitForFunction(fn, arg, { timeout }).then(() => true, () => false),
+    shot: (file) => page.screenshot({ path: join(out, `${file}.png`) }),
+    end: () => check(`no page errors in ${name}`, errors.length === 0, errors.join('; ')),
+  };
+}
 
 async function play() {
   const browser = await launch(true);
@@ -239,7 +282,9 @@ async function solo() {
   await page.goto(`http://localhost:${PORT}/`);
   await page.tap('#start');
   await page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
-  await page.tap('#solo');
+  await page.tap('#skip');
+  await page.tap('[data-panel=music]');
+  await page.getByRole('button', { name: 'Open solo guide' }).tap();
   await page.fill('#tab', 'not a solo');
   check('nonsense cannot be played', await page.isDisabled('#play-solo'));
 
@@ -263,7 +308,8 @@ async function solo() {
 
   await page.evaluate(() => (window.__heard = false));
   await page.tap('#play-solo');
-  check('it switches to guitar', (await page.textContent('#instrument')) === 'Guitar');
+  const patch = () => page.evaluate(() => JSON.parse(localStorage.getItem('visual-synth.setup')).patch);
+  check('it switches to guitar', (await patch()) === 'guitar');
   await page.waitForFunction(() => /[1-3] of 4/.test(document.querySelector('#progress').textContent), null, { timeout: 25000 }).catch(() => {});
   await page.screenshot({ path: join(out, 'solo-playing.png') });
   const finished = await page
@@ -271,8 +317,10 @@ async function solo() {
     .then(() => true, () => false);
   check('hands can play it to the end', finished && (await page.evaluate(() => window.__heard)), await page.textContent('#progress'));
   await page.tap('#stop-guide');
-  await page.tap('#instrument');
-  check('the guide closes and the synth comes back', (await page.isHidden('#guide')) && (await page.textContent('#instrument')) === 'Synth');
+  await page.waitForTimeout(400);
+  await page.tap('[data-panel=sound]');
+  await page.getByRole('button', { name: 'Synth Lead' }).tap();
+  check('the guide closes and the synth comes back', (await page.isHidden('#guide')) && (await patch()) === 'lead');
   check('no page errors in solo', errors.length === 0, errors.join('; '));
   await browser.close();
 }
@@ -298,8 +346,11 @@ async function fingers() {
   await page.goto(`http://localhost:${PORT}/`);
   await page.tap('#start');
   await page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
-  await page.tap('#style');
-  check('fingers can be chosen, and are explained', /Fingers/.test(await page.textContent('#style')) && (await page.isVisible('#skip')));
+  await page.tap('[data-panel=hands]');
+  await page.getByRole('button', { name: 'Finger keys' }).tap();
+  await page.tap('#panel-done');
+  await page.waitForTimeout(400);
+  check('fingers can be chosen, and are explained', await page.isVisible('#skip'));
   await page.tap('#skip');
 
   // Listen to one whole pass of the clip, wherever in it we came in.
@@ -322,7 +373,8 @@ async function fingers() {
   check('each hand has its own octave', [...heard].some((c) => c.split('+').some((s) => +s >= 5) && c.split('+').some((s) => s && +s < 5)), list);
   check('a fist still mutes', frames.some((f) => f.events.some((e) => e.type === 'mute')));
 
-  await page.tap('#solo');
+  await page.tap('[data-panel=music]');
+  await page.getByRole('button', { name: 'Open solo guide' }).tap();
   await page.fill('#tab', 'G4 D4');
   await page.tap('#play-solo');
   await page.waitForFunction(() => document.querySelector('#keys .next'), null, { timeout: 15000 }).catch(() => {});
@@ -333,17 +385,194 @@ async function fingers() {
   check('fingers can play a solo', finished, await page.textContent('#progress'));
 
   await page.reload();
-  check('the choice is remembered', (await page.textContent('#style')) === 'Fingers');
+  check('the choice is remembered', (await page.evaluate(() => document.body.dataset.style)) === 'fingers');
   check('no page errors in fingers', errors.length === 0, errors.join('; '));
   await browser.close();
 }
 
-const scenarios = { play, noCamera, fallback, solo, fingers };
+/** Swiping through effects, and volume from the distance between real hands. */
+async function moves() {
+  const browser = await launch(true, film('moves'));
+  const t = await openPage(browser, 'moves');
+  await t.start();
+  await t.until(() => window.__frames.some((f) => f.events.some((e) => e.type === 'swipe')));
+  await t.shot('swipe');
+  const first = await t.page.textContent('#toast');
+  await t.page.waitForTimeout(9200);
+  const frames = await t.page.evaluate(() => window.__frames);
+  const swipes = frames.flatMap((f) => f.events.filter((e) => e.type === 'swipe').map((e) => e.direction));
+  check('swipes change the effect, both ways', swipes.includes(1) && swipes.includes(-1), `${first}; ${swipes.join(' ')}`);
+  check('one swipe counts once', swipes.every((d, i) => i === 0 || d !== swipes[i - 1]), swipes.join(' '));
+  const playing = frames.filter((f) => f.volume !== null && f.hands.some((h) => h.sounding)).map((f) => f.volume);
+  check('hands apart are loud, together quiet', Math.min(...playing) < 0.45 && Math.max(...playing) > 0.8, `${Math.min(...playing).toFixed(2)} to ${Math.max(...playing).toFixed(2)}`);
+  t.end();
+  await browser.close();
+}
+
+/** Air guitar with two real hands: chords, strums both ways, and one stroke, one strum. */
+async function guitar() {
+  const browser = await launch(true, film('guitar'));
+  const t = await openPage(browser, 'guitar', false);
+  await t.start();
+  await t.page.tap('#skip');
+  await t.panel('sound');
+  await t.press('Electric Guitar');
+  await t.press('Chords');
+  await t.press('Crunch');
+  await t.page.tap('#panel-done');
+  check('the chord guitar explains itself', await t.until(() => /neck|strings/.test(document.querySelector('#coach p').textContent)));
+  const taught = await t.until(() => !document.body.hasAttribute('data-teaching'), null, 25000);
+  check('its lesson can be finished with real hands', taught, await t.page.textContent('#coach p'));
+  await t.page.evaluate(() => (window.__frames = []));
+  await t.until(() => window.__frames.some((f) => f.events.some((e) => e.type === 'strum')));
+  await t.shot('guitar');
+  await t.page.waitForTimeout(6000);
+  const frames = await t.page.evaluate(() => window.__frames);
+  const strums = frames.flatMap((f) => f.events.filter((e) => e.type === 'strum').map((e) => ({ down: e.down, chord: f.guitar.chord })));
+  const story = strums.map((s) => (s.down ? 'down' : 'up')).join(' ');
+  check('three strokes make three strums a round', /down up down/.test(story) && strums.length >= 3 && strums.length <= 5, story);
+  check('the neck hand changes the chord', new Set(strums.map((s) => s.chord)).size >= 2, strums.map((s) => s.chord).join(' '));
+  check('and it is heard', await t.heard(8000));
+  await t.panel('sound');
+  await t.press('Lead');
+  await t.page.tap('#panel-done');
+  await t.page.waitForTimeout(300);
+  await t.page.tap('#skip');
+  const picked = await t.until(() => window.__frames.some((f) => f.guitar?.mode === 'lead' && f.events.some((e) => e.type === 'pick')));
+  await t.shot('guitar-lead');
+  check('lead guitar picks a string', picked);
+  t.end();
+  await browser.close();
+}
+
+/** Making a piece: mood, beat, a loop, undo, a recorded performance, and finding it all again. */
+async function studio() {
+  const browser = await launch(true);
+  const t = await openPage(browser, 'studio');
+  await t.start();
+  await t.panel('music');
+  await t.press('Dance');
+  check('a mood sets the tempo', /126/.test(await t.page.textContent('#bpm')));
+  await t.page.tap('#panel-done');
+  await t.page.tap('#play');
+  check('the beat is heard', await t.heard());
+  await t.panel('loops');
+  await t.press('8 bars');
+  await t.page.tap('#panel-done');
+  await t.page.tap('#record');
+  check('recording counts down and runs', await t.until(() => document.querySelector('#record').dataset.state === 'on'));
+  await t.shot('recording');
+  const added = await t.until(() => JSON.parse(localStorage.getItem('visual-synth.loops') ?? '[]').length === 1, null, 25000);
+  check('real hands were recorded as a loop', added, await t.page.textContent('#toast'));
+  await t.page.tap('#undo');
+  const loops = () => t.page.evaluate(() => JSON.parse(localStorage.getItem('visual-synth.loops')).length);
+  const undone = await loops();
+  await t.page.tap('#undo').catch(() => {});
+  check('undo takes it away', undone === 0);
+
+  // Recording again, this time to keep.
+  await t.panel('loops');
+  await t.press('1 bar');
+  await t.page.tap('#panel-done');
+  for (let i = 0; i < 8 && (await loops()) === 0; i++) {
+    await t.page.tap('#record');
+    await t.until(() => document.querySelector('#record').dataset.state === 'on');
+    await t.until(() => document.querySelector('#record').dataset.state === 'off', null, 8000);
+    await t.page.waitForTimeout(100);
+  }
+  await t.panel('loops');
+  await t.shot('loops');
+  await t.page.fill('#panel input[type=text]', 'My first piece');
+  await t.press('Save');
+  check('it is saved', await t.until(() => /Saved/.test(document.querySelector('#toast').textContent)));
+  await t.press('Record a performance');
+  check('it asks before recording sound', await t.page.isVisible('text=never uses the microphone'));
+  await t.press('Allow and start');
+  await t.page.waitForTimeout(2500);
+  await t.page.tap('#tape');
+  await t.until(() => document.querySelector('#tape').hidden && /Saved/.test(document.querySelector('#toast').textContent));
+  await t.page.tap('#close');
+  await t.page.waitForTimeout(500);
+
+  await t.page.tap('#open-sessions');
+  await t.page.waitForSelector('.sessions article');
+  const about = await t.page.locator('.sessions article p').allTextContents();
+  check('both are listed', about.length === 2 && /Performance, 0:0[2-4]/.test(about[0]) && /1 loop/.test(about[1]), about.join(' / '));
+  await t.shot('sessions');
+  const row = (i) => t.page.locator('.sessions article').nth(i);
+  await row(1).getByText('Play', { exact: true }).tap();
+  check('a saved loop plays without the camera', (await t.heard()) && (await t.page.evaluate(() => document.querySelector('video')?.srcObject ?? null)) === null);
+  await row(1).getByText('Stop', { exact: true }).tap();
+  await t.page.evaluate(() => {
+    const real = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      window.__media = this;
+      return real.call(this);
+    };
+  });
+  await row(0).getByText('Play', { exact: true }).tap();
+  check('a recorded performance plays', await t.until(() => window.__media?.currentTime > 0.4));
+  await row(0).getByText('Stop', { exact: true }).tap();
+  await row(1).locator('input').fill('Renamed');
+  await row(1).locator('input').press('Enter');
+  await row(0).getByText('Delete', { exact: true }).tap();
+  await row(0).getByText('Delete for good?').tap();
+  await t.page.goBack();
+  await t.page.waitForTimeout(400);
+  check("the phone's back button goes home", (await t.page.evaluate(() => document.body.dataset.screen)) === 'home');
+  await t.page.reload();
+  await t.page.tap('#open-sessions');
+  await t.page.waitForSelector('.sessions article');
+  const names = await t.page.locator('.sessions input').evaluateAll((l) => l.map((i) => i.value));
+  check('renaming and deleting last', names.length === 1 && names[0] === 'Renamed', names.join(', '));
+  await t.press('Open in studio');
+  await t.page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
+  check('it opens in the studio with its tempo and loop', /126/.test(await t.page.textContent('#bpm')) && (await loops()) === 1);
+  t.end();
+  await browser.close();
+}
+
+/** The pages outside the studio, and practising a gesture. */
+async function pages() {
+  const browser = await launch(true);
+  const t = await openPage(browser, 'pages');
+  await t.page.tap('#open-library');
+  await t.page.waitForSelector('.cards article');
+  check('nine instruments are on show', (await t.page.locator('.cards article:visible').count()) === 9);
+  await t.press('Guitar');
+  check('they can be filtered', (await t.page.locator('.cards article:visible').count()) === 1);
+  await t.press('All');
+  const silent = [];
+  for (const name of ['Silk', 'Velvet', 'Aurora', 'Deep', 'Studio kit', 'Marimba', 'Crystal', 'Drift', 'Clean']) {
+    await t.press(name);
+    if (!(await t.heard(3000))) silent.push(name);
+  }
+  check('every instrument can be heard', silent.length === 0, silent.join(', '));
+  await t.page.tap('#page-back');
+  await t.page.waitForTimeout(400);
+  await t.page.tap('#open-learn');
+  check('every gesture is shown', (await t.page.locator('.gestures article').count()) === 11);
+  await t.press('Practise: Fist');
+  await t.page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
+  check('practice confirms a gesture made with a real hand', await t.until(() => /got it/.test(document.querySelector('#coach p').textContent), null, 30000));
+  t.end();
+  await browser.close();
+}
+
+const scenarios = { play, noCamera, fallback, solo, fingers, moves, guitar, studio, pages };
 const wanted = process.argv.slice(2);
 const chosen = Object.keys(scenarios).filter((name) => !wanted.length || wanted.includes(name));
 // `play` measures timing, so it gets the machine to itself. The rest can share.
 if (chosen.includes('play')) await play();
-await Promise.all(chosen.filter((name) => name !== 'play').map((name) => scenarios[name]()));
+// A few at a time: the tracking model is hungry, and starved it misses gestures.
+const queue = chosen.filter((name) => name !== 'play');
+const workers = Math.max(1, Math.min(3, Math.floor(cpus().length / 2)));
+await Promise.all(Array.from({ length: workers }, async () => {
+  while (queue.length) {
+    const name = queue.shift();
+    await scenarios[name]().catch((e) => check(`${name} ran to the end`, false, e.message.split('\n')[0]));
+  }
+}));
 stopServer();
 console.log(failures.length ? `\n${failures.length} failed` : '\nAll passed');
 process.exit(failures.length ? 1 : 0);

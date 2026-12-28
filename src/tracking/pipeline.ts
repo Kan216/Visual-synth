@@ -1,11 +1,11 @@
 import type { TrackerRequest, TrackerResponse } from '../core/types';
 import { Performer } from '../gesture/performer';
-import { buildLadder } from '../music/scale';
+import { ladderFor } from '../music/scale';
 import { HandTracker } from './handTracker';
 import { createLandmarker, type Landmarker } from './landmarker';
 
-/** Two octaves from A3: always in tune, comfortable range on a phone speaker. */
-export const LADDER = buildLadder(57, 'minorPentatonic', 2);
+/** What hands play until the app says otherwise: two octaves of A minor pentatonic. */
+export const LADDER = ladderFor(9, 'minorPentatonic');
 
 /**
  * Camera frame in, notes and visuals out. Runs in a worker where possible, or
@@ -36,9 +36,13 @@ export class Pipeline {
         break;
       case 'viewport':
         this.tracker.setViewport(message.viewport);
+        this.performer.setAspect(message.viewport.aspect);
         break;
-      case 'style':
-        this.audio?.postMessage(this.performer.setStyle(message.style));
+      case 'play':
+        this.audio?.postMessage(this.performer.configure(message.config));
+        break;
+      case 'calibrate':
+        this.performer.calibrate(message.calibration);
         break;
       case 'reset':
         this.tracker.reset();
@@ -70,7 +74,8 @@ export class Pipeline {
     const hands = this.tracker.update(detections, aspect, time);
     const { commands, ...view } = this.performer.update(hands, time);
     // Sound first: the picture can wait a frame, the note cannot.
-    if (commands.length) this.audio?.postMessage(commands);
+    // Something goes out for every frame, so the audio thread knows we are alive.
+    this.audio?.postMessage(commands.length ? commands : [{ type: 'alive' }]);
     this.reply({ type: 'result', frame: { ...view, inferenceMs, capturedAt } });
   }
 }

@@ -49,6 +49,35 @@ KEYS = [
     (1.0, "two-four", 0.5, 0.5),
 ]
 
+# Free movement: seconds, then for each hand its pose and where it goes, as
+# x from -> to and y from -> to. The app mirrors the picture, so a hand on the
+# right here is on the left of the screen. Two hands go left to right.
+MOVES = [
+    (1.4, ("open", 0.66, 0.66, 0.5, 0.5)),
+    (0.2, ("open", 0.66, 0.34, 0.5, 0.5)),    # swipe to the right on screen
+    (1.6, ("open", 0.34, 0.34, 0.5, 0.5)),
+    (0.2, ("open", 0.34, 0.66, 0.5, 0.5)),    # and back
+    (1.2, ("open", 0.66, 0.66, 0.5, 0.5)),
+    (0.8, ("open", 0.40, 0.40, 0.5, 0.5), ("open", 0.62, 0.62, 0.5, 0.5)),
+    (0.8, ("pinch", 0.40, 0.40, 0.5, 0.5), ("open", 0.62, 0.62, 0.5, 0.5)),   # quiet
+    (1.2, ("pinch", 0.40, 0.28, 0.5, 0.5), ("open", 0.62, 0.73, 0.5, 0.5)),   # louder
+    (0.8, ("pinch", 0.28, 0.28, 0.5, 0.5), ("open", 0.73, 0.73, 0.5, 0.5)),   # loud
+    (0.8, None),
+]
+FRET, STRUM = 0.70, 0.31
+GUITAR = [
+    (1.5, ("pinch", STRUM, STRUM, 0.30, 0.30), ("open", FRET, FRET, 0.42, 0.42)),
+    (0.2, ("pinch", STRUM, STRUM, 0.30, 0.58), ("open", FRET, FRET, 0.42, 0.42)),  # down
+    (0.5, ("pinch", STRUM, STRUM, 0.58, 0.58), ("open", FRET, FRET, 0.42, 0.42)),
+    (0.2, ("pinch", STRUM, STRUM, 0.58, 0.30), ("open", FRET, FRET, 0.42, 0.42)),  # up
+    (0.5, ("pinch", STRUM, STRUM, 0.30, 0.30), ("open", FRET, FRET, 0.42, 0.42)),
+    (0.6, ("pinch", STRUM, STRUM, 0.30, 0.30), ("open", FRET, FRET, 0.42, 0.62)),  # another chord
+    (0.4, ("pinch", STRUM, STRUM, 0.30, 0.30), ("open", FRET, FRET, 0.62, 0.62)),
+    (0.2, ("pinch", STRUM, STRUM, 0.30, 0.58), ("open", FRET, FRET, 0.62, 0.62)),  # down
+    (0.8, ("pinch", STRUM, STRUM, 0.58, 0.58), ("open", FRET, FRET, 0.62, 0.62)),
+    (1.0, None),
+]
+
 
 def load(out):
     path = out / "hagrid5.zip"
@@ -109,31 +138,57 @@ def main():
     render(out, hands, SCENES, "camera", "timeline")
     # Off-centre, so that the hand clearly belongs to one octave.
     render(out, hands, KEYS, "keys", "keys-timeline", 0.68)
+    render(out, hands, MOVES, "moves", "moves-timeline", draw=free)
+    render(out, hands, GUITAR, "guitar", "guitar-timeline", draw=free)
 
 
-def render(out, hands, scenes, clip, script, x=0.5):
+def scripted(hands, scene, k, i, x, empty):
+    """One hand in the middle, or two mirrored ones."""
+    _, pose, y0, y1 = scene
+    y = (y0 + (y1 - y0) * k) * H
+    if pose is None:
+        return empty
+    if pose.startswith("two-"):
+        half = place(hands[pose[4:]], W * 0.25, H * 0.5, H * 0.13, (W // 2, H))
+        frame = Image.new("RGB", (W, H))
+        frame.paste(half, (0, 0))
+        frame.paste(ImageOps.mirror(half), (W // 2, 0))
+        return frame
+    return place(hands[pose], W * x + math.sin(i * 0.9) * 0.8, y, H * 0.15, (W, H))
+
+
+def free(hands, scene, k, i, x, empty):
+    """Hands anywhere. Two of them share the picture, split halfway between."""
+    parts = scene[1:]
+    if parts == (None,):
+        return empty
+    ease = k * k * (3 - 2 * k)
+    spots = [((x0 + (x1 - x0) * ease) * W, (y0 + (y1 - y0) * ease) * H) for _, x0, x1, y0, y1 in parts]
+    palm = H * (0.15 if len(parts) == 1 else 0.095)
+    if len(parts) == 1:
+        return place(hands[parts[0][0]], *spots[0], palm, (W, H))
+    # Palms face the camera with the thumbs inwards, so the hand on the left is a mirror image.
+    (ax, ay), (bx, by) = spots
+    frame = ImageOps.mirror(place(hands[parts[0][0]], W - ax, ay, palm, (W, H)))
+    seam = round((ax + bx) / 2)
+    frame.paste(place(hands[parts[1][0]], bx, by, palm, (W, H)).crop((seam, 0, W, H)), (seam, 0))
+    return frame
+
+
+def render(out, hands, scenes, clip, script, x=0.5, draw=scripted):
     empty = hands["open"][0].resize((W, H)).filter(ImageFilter.GaussianBlur(60))
     ff = subprocess.Popen(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
          "-r", str(FPS), "-i", "-", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "3", str(out / f"{clip}.mjpeg")],
         stdin=subprocess.PIPE)
     timeline, t = [], 0.0
-    for seconds, pose, y0, y1 in scenes:
+    for scene in scenes:
+        seconds, pose = scene[:2]
         timeline.append({"start": round(t, 3), "end": round(t + seconds, 3), "pose": pose})
         t += seconds
         frames = round(seconds * FPS)
         for i in range(frames):
-            k = i / max(1, frames - 1)
-            y = (y0 + (y1 - y0) * k) * H
-            if pose is None:
-                frame = empty
-            elif pose.startswith("two-"):
-                half = place(hands[pose[4:]], W * 0.25, H * 0.5, H * 0.13, (W // 2, H))
-                frame = Image.new("RGB", (W, H))
-                frame.paste(half, (0, 0))
-                frame.paste(ImageOps.mirror(half), (W // 2, 0))
-            else:
-                frame = place(hands[pose], W * x + math.sin(i * 0.9) * 0.8, y, H * 0.15, (W, H))
+            frame = draw(hands, scene, i / max(1, frames - 1), i, x, empty)
             ff.stdin.write(frame.tobytes())
     ff.stdin.close()
     if ff.wait():

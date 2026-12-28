@@ -1,12 +1,18 @@
-import type { AudioCommand, HandView, InstrumentState, PlayStyle, StageEvent } from '../core/types';
+import type {
+  AudioCommand, Calibration, GuitarView, HandView, InstrumentState, PlayConfig, Pose, Range, StageEvent,
+} from '../core/types';
 import { StepPicker } from '../music/scale';
 import type { TrackedHand } from '../tracking/handTracker';
+import { Calibrator } from './calibration';
 import { FingerKeys } from './fingerKeys';
+import { GuitarHands } from './guitarHands';
+import { SwipeDetector } from './motion';
 import { LIMITS, PoseMachine } from './poseMachine';
 
 interface Player {
   poses: PoseMachine;
   picker: StepPicker;
+  swipes: SwipeDetector;
   step: number;
   sounding: boolean;
   lastPinch: number;
@@ -22,15 +28,24 @@ interface Player {
   thumbFirst: boolean;
 }
 
-/** Notes under one hand in finger style: one per finger, one octave in all. */
+/** Notes under one hand in finger style: one per finger. */
 export const HAND_KEYS = 5;
 /** Steps that finger style can reach: two hands' worth. */
 export const FINGER_STEPS = HAND_KEYS * 2;
+
+/** Distance between the hands, in stage widths, for the quietest and the loudest. */
+const DISTANCE = { near: 0.24, far: 0.68, quietest: 0.12 } as const;
+/** The added notes of a chord use the played key plus this much each. */
+const HARMONY_KEYS = 50;
 
 export interface Performance {
   hands: HandView[];
   instrument: InstrumentState;
   events: StageEvent[];
+  volume: number | null;
+  range: Range;
+  guitar: GuitarView | null;
+  learned: Calibration | null;
   commands: AudioCommand[];
 }
 
@@ -42,29 +57,60 @@ export interface Performance {
  *   height     chooses the note, always from the scale
  *   sideways   makes the sound darker or brighter
  *   fist       mutes everything until a palm opens
+ *   distance   between a playing hand and an open one: volume
+ *   swipe      of an open hand: next or previous effect
  *
  * In finger style each finger has its own note instead, played by bending it.
- * The left half of the screen is the lower octave and the right half the higher.
+ * With split hands, one hand's height chooses the note and the other plays it.
+ * With a guitar, see GuitarHands.
  *
  * Knows nothing about cameras, sound or pixels.
  */
 export class Performer {
   private players = new Map<number, Player>();
   private state: InstrumentState = 'idle';
-  private style: PlayStyle = 'pinch';
+  private config: PlayConfig;
+  private guitar: GuitarHands | null = null;
+  private readonly calibrator = new Calibrator();
+  private volume = 1;
+  private depth = 1;
+  private aspect = 9 / 19.5;
 
-  constructor(private readonly ladder: readonly number[]) {}
+  constructor(ladder: readonly number[]) {
+    this.config = { style: 'pinch', hands: 'both', swapped: false, ladder: [...ladder], harmony: [], guitar: null };
+  }
 
   reset(): AudioCommand[] {
     this.players.clear();
+    this.calibrator.reset();
     this.state = 'idle';
-    return [{ type: 'allOff' }];
+    return this.freshen();
   }
 
-  setStyle(style: PlayStyle): AudioCommand[] {
-    this.style = style;
-    this.players.clear();
-    return [{ type: 'allOff' }];
+  setAspect(aspect: number): void {
+    this.aspect = aspect;
+  }
+
+  calibrate(calibration: Calibration | null): void {
+    this.calibrator.load(calibration);
+  }
+
+  /** Changes how hands play. Whatever is held is let go; hands need not be shown again. */
+  configure(config: Partial<PlayConfig>): AudioCommand[] {
+    this.config = { ...this.config, ...config };
+    for (const p of this.players.values()) {
+      p.sounding = false;
+      p.holding.fill(null);
+      p.picker = new StepPicker(this.config.ladder.length);
+      p.step = Math.min(p.step, this.config.ladder.length - 1);
+    }
+    return this.freshen();
+  }
+
+  private freshen(): AudioCommand[] {
+    this.guitar = this.config.guitar ? new GuitarHands(this.config, this.config.guitar) : null;
+    this.volume = this.depth = 1;
+    return [{ type: 'allOff' }, { type: 'chord', midis: null }, { type: 'volume', value: 1 }, { type: 'depth', value: 1 }];
   }
 
   update(hands: TrackedHand[], t: number): Performance {
@@ -73,34 +119,142 @@ export class Performer {
 
     for (const [id, player] of this.players) {
       if (hands.some((h) => h.id === id)) continue;
-      if (player.sounding) commands.push({ type: 'noteOff', key: id });
-      player.holding.forEach((step, f) => step !== null && commands.push({ type: 'noteOff', key: fingerKey(id, f) }));
+      if (player.sounding) this.off(id, commands);
+      player.holding.forEach((step, f) => step !== null && this.off(fingerKey(id, f), commands));
+      this.guitar?.drop(id, commands);
       this.players.delete(id);
     }
 
-    if (this.style === 'fingers') this.assignOctaves(hands);
-    const views = hands.map((hand) => {
+    // Poses first, for every hand, so that hands can take each other into account.
+    const left = new Map<number, Pose | null>();
+    let learned: Calibration | null = null;
+    for (const hand of hands) {
       const player = this.playerFor(hand.id);
-      if (this.style === 'fingers') {
-        if (hand.visible) this.playFingers(hand, player, t, events, commands);
-        player.holding.forEach((step, f) => step !== null && commands.push(shape(hand, fingerKey(hand.id, f), height(hand))));
-        return view(hand, player, true);
-      }
-      // A hidden hand keeps its last pose and note until the tracker drops it.
-      if (hand.visible) this.play(hand, player, t, events, commands);
-      else if (player.sounding) commands.push(shape(hand));
-      return view(hand, player, false);
-    });
+      if (!hand.visible) continue;
+      player.poses.pinchEnter = this.calibrator.pinchEnter;
+      left.set(hand.id, player.poses.update(hand.shape, t));
+      learned = this.calibrator.observe(hand, player.poses, this.players.size > 0 && player.sounding, t) ?? learned;
+    }
 
-    return { hands: views, instrument: this.state, events, commands };
+    const guitar = this.guitar ? this.playGuitar(this.guitar, hands, left, t, events, commands) : null;
+    if (!guitar) {
+      const fingers = this.config.style === 'fingers';
+      if (fingers) this.assignOctaves(hands);
+      const split = !fingers && this.config.hands === 'split' ? this.share(hands) : null;
+      for (const hand of hands) {
+        const player = this.playerFor(hand.id);
+        if (hand.visible) {
+          this.common(hand, player, left.get(hand.id) ?? null, events, commands);
+          if (fingers) this.playFingers(hand, player, t, events, commands);
+          else if (split?.pitch === hand) this.pointAt(hand, player, commands);
+          else this.play(hand, split?.pitch ?? hand, player, left.get(hand.id) ?? null, t, events, commands);
+          if (!fingers) this.swipe(hand, player, t, events);
+        }
+        // A hidden hand keeps its last note until the tracker drops it.
+        const [bright, keys] = fingers
+          ? [height(hand), player.holding.flatMap((step, f) => (step === null ? [] : [fingerKey(hand.id, f)]))]
+          : [brightness(hand), player.sounding ? [hand.id] : []];
+        for (const key of keys) for (const k of this.spread(key)) commands.push({ type: 'noteShape', key: k, brightness: bright });
+      }
+      if (split) this.setDepth(height(split.trigger), commands);
+      else this.setDepth(1, commands);
+    }
+    const volume = guitar ? null : this.listenToDistance(hands, commands);
+
+    return {
+      hands: hands.map((h) => view(h, this.playerFor(h.id), !guitar && this.config.style === 'fingers')),
+      instrument: this.state, events, volume, range: this.calibrator.range, guitar, learned, commands,
+    };
   }
 
+  /* ---------- Notes, alone or as chords ---------- */
+
+  private spread(key: number): number[] {
+    return this.config.harmony.length ? [key, key + HARMONY_KEYS, key + HARMONY_KEYS * 2] : [key];
+  }
+
+  private on(key: number, step: number, velocity: number, bright: number, commands: AudioCommand[]): void {
+    const root = this.config.ladder[step];
+    commands.push({ type: 'noteOn', key, midi: root, velocity, brightness: bright });
+    this.config.harmony[step]?.forEach((up, i) =>
+      commands.push({ type: 'noteOn', key: key + HARMONY_KEYS * (i + 1), midi: root + up, velocity: velocity * 0.8, brightness: bright }),
+    );
+  }
+
+  private glide(key: number, step: number, commands: AudioCommand[]): void {
+    const root = this.config.ladder[step];
+    const ups = this.config.harmony[step] ?? [];
+    this.spread(key).forEach((k, i) => commands.push({ type: 'noteGlide', key: k, midi: root + (i ? (ups[i - 1] ?? ups.at(-1) ?? 0) : 0) }));
+  }
+
+  private off(key: number, commands: AudioCommand[]): void {
+    for (const k of this.spread(key)) commands.push({ type: 'noteOff', key: k });
+  }
+
+  /* ---------- What every hand can do ---------- */
+
+  /** Fist and open palm, which mean the same whatever is being played. */
+  private common(hand: TrackedHand, player: Player, left: Pose | null, events: StageEvent[], commands: AudioCommand[]): void {
+    if (left === null) return;
+    const { pose } = player.poses;
+    if (pose === 'fist' && this.state !== 'muted') {
+      this.state = 'muted';
+      for (const p of this.players.values()) {
+        p.sounding = false;
+        p.holding.fill(null);
+      }
+      commands.push({ type: 'allOff' });
+      events.push({ type: 'mute', ...hand.palm });
+    }
+    if (pose === 'open' && this.state !== 'active') {
+      this.state = 'active';
+      events.push({ type: 'activate', ...hand.palm });
+    }
+  }
+
+  private swipe(hand: TrackedHand, player: Player, t: number, events: StageEvent[]): void {
+    const ready = player.poses.pose === 'open' && !player.sounding && this.state === 'active';
+    const direction = player.swipes.update(hand.palm.x, hand.palm.y, this.aspect, ready, t);
+    if (direction) events.push({ type: 'swipe', ...hand.palm, direction });
+  }
+
+  /** An open hand moved away from the playing one turns it up; brought close, down. */
+  private listenToDistance(hands: TrackedHand[], commands: AudioCommand[]): number | null {
+    if (hands.length < 2 || this.config.style === 'fingers') {
+      this.setVolume(1, commands);
+      return null;
+    }
+    const [a, b] = hands;
+    const [pa, pb] = [this.playerFor(a.id), this.playerFor(b.id)];
+    const free = (p: Player) => p.poses.pose === 'open' && !p.sounding;
+    // When both hands play notes, neither is asking for a change.
+    if (this.config.hands === 'split' || free(pa) || free(pb)) {
+      const d = Math.hypot(a.palm.x - b.palm.x, (a.palm.y - b.palm.y) / this.aspect);
+      const k = Math.min(1, Math.max(0, (d - DISTANCE.near) / (DISTANCE.far - DISTANCE.near)));
+      this.setVolume(DISTANCE.quietest + (1 - DISTANCE.quietest) * k, commands);
+    }
+    return this.volume;
+  }
+
+  private setVolume(value: number, commands: AudioCommand[]): void {
+    if (Math.abs(value - this.volume) < 0.015 && value !== 1) return;
+    if (value === this.volume) return;
+    this.volume = value;
+    commands.push({ type: 'volume', value });
+  }
+
+  private setDepth(value: number, commands: AudioCommand[]): void {
+    if (value === this.depth || (Math.abs(value - this.depth) < 0.015 && value !== 1)) return;
+    this.depth = value;
+    commands.push({ type: 'depth', value });
+  }
+
+  /* ---------- Pinching ---------- */
+
+  /** `pointer` is the hand whose height chooses the note: this one, unless hands are split. */
   private play(
-    hand: TrackedHand,
-    player: Player,
-    t: number,
-    events: StageEvent[],
-    commands: AudioCommand[],
+    hand: TrackedHand, pointer: TrackedHand, player: Player, left: Pose | null,
+    t: number, events: StageEvent[], commands: AudioCommand[],
   ): void {
     const dt = (t - player.lastTime) / 1000;
     if (player.lastTime > 0 && dt > 0 && dt < 0.2) {
@@ -110,75 +264,50 @@ export class Performer {
     player.lastPinch = hand.shape.pinchFlat;
     player.lastTime = t;
 
-    const left = player.poses.update(hand.shape, t);
-    const pose = player.poses.pose;
-    const step = player.picker.pick(hand.tip.y);
+    const { pose } = player.poses;
+    const step = this.playerFor(pointer.id).picker.pick(pointer.tip.y, this.calibrator.range);
 
-    if (left !== null) {
-      if (left === 'pinch' && player.sounding) {
-        player.sounding = false;
-        commands.push({ type: 'noteOff', key: hand.id });
-      }
-      if (pose === 'fist' && this.state !== 'muted') {
-        this.mute(hand, events, commands);
-      }
-      if (pose === 'open' && this.state !== 'active') {
-        this.state = 'active';
-        events.push({ type: 'activate', ...hand.palm });
-      }
-      if (pose === 'pinch' && this.state !== 'muted') {
-        this.state = 'active';
-        // A gentle close is soft and a snap is loud, but never silent.
-        const velocity = 0.55 + 0.45 * Math.min(1, player.closing / 9);
-        player.sounding = true;
-        player.step = step;
-        commands.push({
-          type: 'noteOn',
-          key: hand.id,
-          midi: this.ladder[step],
-          velocity,
-          brightness: brightness(hand),
-        });
-        events.push({ type: 'noteOn', ...hand.tip, step, velocity });
-        return;
-      }
+    if (left === 'pinch' && player.sounding) {
+      player.sounding = false;
+      this.off(hand.id, commands);
     }
-
-    if (player.sounding) {
-      if (step !== player.step) {
-        commands.push({ type: 'noteGlide', key: hand.id, midi: this.ladder[step] });
-        events.push({ type: 'noteGlide', ...hand.tip, step, velocity: 0.5 });
-      }
-      commands.push(shape(hand));
+    if (left !== null && pose === 'pinch' && this.state !== 'muted') {
+      this.state = 'active';
+      // A gentle close is soft and a snap is loud, but never silent.
+      const velocity = 0.55 + 0.45 * Math.min(1, player.closing / 9);
+      player.sounding = true;
+      player.step = step;
+      this.on(hand.id, step, velocity, brightness(hand), commands);
+      events.push({ type: 'noteOn', ...hand.tip, step, velocity });
+      return;
+    }
+    if (player.sounding && step !== player.step) {
+      this.glide(hand.id, step, commands);
+      events.push({ type: 'noteGlide', ...hand.tip, step, velocity: 0.5 });
     }
     player.step = step;
   }
 
-  private mute(hand: TrackedHand, events: StageEvent[], commands: AudioCommand[]): void {
-    this.state = 'muted';
-    for (const p of this.players.values()) {
-      p.sounding = false;
-      p.holding.fill(null);
-    }
-    commands.push({ type: 'allOff' });
-    events.push({ type: 'mute', ...hand.palm });
+  /** With split hands, by place on screen: one chooses, the other plays. */
+  private share(hands: TrackedHand[]): { pitch: TrackedHand; trigger: TrackedHand } | null {
+    if (hands.length < 2) return null;
+    const [a, b] = hands;
+    this.assignOctaves(hands);
+    const lower = this.playerFor(a.id).zone === 0 ? a : b;
+    const upper = lower === a ? b : a;
+    return this.config.swapped ? { pitch: upper, trigger: lower } : { pitch: lower, trigger: upper };
   }
 
-  private playFingers(
-    hand: TrackedHand,
-    player: Player,
-    t: number,
-    events: StageEvent[],
-    commands: AudioCommand[],
-  ): void {
-    const left = player.poses.update(hand.shape, t);
-    const pose = player.poses.pose;
-    if (left !== null && pose === 'fist' && this.state !== 'muted') this.mute(hand, events, commands);
-    if (left !== null && pose === 'open' && this.state !== 'active') {
-      this.state = 'active';
-      events.push({ type: 'activate', ...hand.palm });
-    }
+  private pointAt(hand: TrackedHand, player: Player, commands: AudioCommand[]): void {
+    // It may have been playing by itself until the other hand arrived.
+    if (player.sounding) this.off(hand.id, commands);
+    player.sounding = false;
+    player.step = player.picker.pick(hand.tip.y, this.calibrator.range);
+  }
 
+  /* ---------- Fingers ---------- */
+
+  private playFingers(hand: TrackedHand, player: Player, t: number, events: StageEvent[], commands: AudioCommand[]): void {
     // Keys run low to high from left to right, whichever hand it is and
     // whichever way it faces. Edge-on, keep the last clear answer.
     const across = hand.points[17 * 2] - hand.points[5 * 2];
@@ -187,18 +316,19 @@ export class Performer {
     for (const press of player.keys.update(hand.shape.extension, t)) {
       const key = fingerKey(hand.id, press.finger);
       if (!press.down) {
-        if (player.holding[press.finger] !== null) commands.push({ type: 'noteOff', key });
+        if (player.holding[press.finger] !== null) this.off(key, commands);
         player.holding[press.finger] = null;
-      } else if (this.state !== 'muted') {
-        this.state = 'active';
-        const step = fingerStep(player, press.finger);
-        const velocity = 0.55 + 0.45 * press.force;
-        player.holding[press.finger] = step;
-        player.step = step;
-        commands.push({ type: 'noteOn', key, midi: this.ladder[step], velocity, brightness: height(hand) });
-        const tip = (press.finger * 4 + 4) * 2;
-        events.push({ type: 'noteOn', x: hand.points[tip], y: hand.points[tip + 1], step, velocity });
+        continue;
       }
+      const step = fingerStep(player, press.finger);
+      if (this.state === 'muted' || step >= this.config.ladder.length) continue;
+      this.state = 'active';
+      const velocity = 0.55 + 0.45 * press.force;
+      player.holding[press.finger] = step;
+      player.step = step;
+      this.on(key, step, velocity, height(hand), commands);
+      const tip = (press.finger * 4 + 4) * 2;
+      events.push({ type: 'noteOn', x: hand.points[tip], y: hand.points[tip + 1], step, velocity });
     }
     player.sounding = player.holding.some((s) => s !== null);
   }
@@ -222,12 +352,46 @@ export class Performer {
     }
   }
 
+  /* ---------- Guitar ---------- */
+
+  private playGuitar(
+    guitar: GuitarHands, hands: TrackedHand[], left: Map<number, Pose | null>,
+    t: number, events: StageEvent[], commands: AudioCommand[],
+  ): GuitarView {
+    // Hands curl naturally around a neck and a pick, so only an unmistakable
+    // sign counts here: every hand in view made into a fist.
+    const poses = hands.map((h) => this.playerFor(h.id).poses.pose);
+    const changed = [...left.values()].some((l) => l !== null);
+    if (changed && poses.length && poses.every((p) => p === 'fist') && this.state !== 'muted') {
+      this.state = 'muted';
+      guitar.silence(commands);
+      events.push({ type: 'mute', ...hands[0].palm });
+    } else if (changed && this.state !== 'active') {
+      const open = hands.find((h) => this.playerFor(h.id).poses.pose === 'open');
+      if (open) events.push({ type: 'activate', ...open.palm });
+      if (open) this.state = 'active';
+    }
+    const seen = hands.filter((h) => h.visible).map((hand) => ({
+      hand, poses: this.playerFor(hand.id).poses, left: left.get(hand.id) ?? null,
+    }));
+    const pick = (h: TrackedHand) => this.playerFor(h.id).picker.pick(h.tip.y, this.calibrator.range);
+    const shown = guitar.update(seen, this.state === 'muted', pick, t, events, commands);
+    if (this.state === 'idle' && events.some((e) => e.type === 'strum' || e.type === 'pick' || e.type === 'noteOn')) this.state = 'active';
+    for (const h of hands) {
+      const player = this.playerFor(h.id);
+      player.step = pick(h);
+      player.sounding = false;
+    }
+    return shown;
+  }
+
   private playerFor(id: number): Player {
     let p = this.players.get(id);
     if (!p) {
       p = {
         poses: new PoseMachine(),
-        picker: new StepPicker(this.ladder.length),
+        picker: new StepPicker(this.config.ladder.length),
+        swipes: new SwipeDetector(),
         step: 0,
         sounding: false,
         lastPinch: 1,
@@ -246,7 +410,7 @@ export class Performer {
 
 const brightness = (hand: TrackedHand) => Math.min(1, Math.max(0, (hand.tip.x - 0.12) / 0.76));
 
-/** In finger style sideways chooses the octave, so height sets the brightness. */
+/** Hand height as 0 (low) to 1 (high). */
 const height = (hand: TrackedHand) => Math.min(1, Math.max(0, (0.85 - hand.palm.y) / 0.6));
 
 /** Voice keys 0 and 1 belong to pinches; fingers come after them. */
@@ -254,12 +418,6 @@ const fingerKey = (hand: number, finger: number) => 10 + hand * HAND_KEYS + fing
 
 const fingerStep = (p: Player, finger: number) =>
   p.zone * HAND_KEYS + (p.thumbFirst ? finger : HAND_KEYS - 1 - finger);
-
-const shape = (hand: TrackedHand, key = hand.id, bright = brightness(hand)): AudioCommand => ({
-  type: 'noteShape',
-  key,
-  brightness: bright,
-});
 
 function view(hand: TrackedHand, player: Player, fingers: boolean): HandView {
   const span = LIMITS.pinchGone - LIMITS.pinchCertain;

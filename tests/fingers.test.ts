@@ -17,7 +17,7 @@ class Rig {
   last: ReturnType<Performer['update']> | null = null;
   constructor(readonly fps = 30) {
     this.tracker.setViewport({ aspect: 0.5 });
-    this.performer.setStyle('fingers');
+    this.performer.configure({ style: 'fingers' });
   }
   hold(ms: number, ...hands: Detection[]) {
     for (let e = this.t + ms; this.t < e; ) {
@@ -159,7 +159,7 @@ describe('finger keys', () => {
     expect(rig.held).toBe(0);
     rig.hold(500, bending(UP, LOW));
     rig.hold(200, bending(only(2), LOW));
-    rig.sent.push(...rig.performer.setStyle('pinch'));
+    rig.sent.push(...rig.performer.configure({ style: 'pinch' }));
     expect(rig.held).toBe(0);
     rig.hold(300, pinching(0));
     rig.hold(200, pinching(1));

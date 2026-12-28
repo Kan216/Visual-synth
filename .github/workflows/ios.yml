@@ -1,0 +1,62 @@
+name: iOS build
+
+# Proves the iPhone app compiles, starts and draws. Installing it on a real
+# iPhone needs an Apple developer team, so there is no download for that.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build the web app and copy it into the iOS project
+        run: |
+          npm run build
+          npx cap sync ios
+
+      - name: Build for the simulator
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/build" \
+            CODE_SIGNING_ALLOWED=NO -quiet build
+
+      - name: Start it on an iPhone simulator
+        run: |
+          app="$RUNNER_TEMP/build/Build/Products/Debug-iphonesimulator/App.app"
+          id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          phone=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl install "$phone" "$app"
+          pid=$(xcrun simctl launch "$phone" "$id" | awk '{print $NF}')
+          sleep 25
+          xcrun simctl io "$phone" screenshot "$RUNNER_TEMP/ios-home.png"
+          # Still running after 25 seconds, or it crashed.
+          kill -0 "$pid"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          path: ${{ runner.temp }}/ios-home.png
+          archive: false
+          retention-days: 30

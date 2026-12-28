@@ -16,18 +16,19 @@ suggested React Native with Expo "or another suitable framework", so both were w
 The cost is one extra layer between us and the hardware. The places it could matter:
 
 - **Android audio delay** varies by phone. If measurements on real devices are too slow, only the output needs
-  replacing: `src/audio/dsp.ts` is pure arithmetic with no browser calls and ports directly to an Oboe plugin.
+  replacing: `src/audio/band.ts` and what it uses is pure arithmetic with no browser calls, and ports directly to an
+  Oboe plugin.
 - **iOS** runs all of this in WebKit. If its worker cannot run the model, the app falls back to the main thread by
   itself.
 
-Neither has been measured on a physical phone yet. That is the first thing to do before Phase 2.
+Neither has been measured on a physical phone yet. Tap the status pill while playing to see the numbers on yours.
 
 ## Three systems that do not wait for each other
 
 ```
  camera ──frame──▶ TRACKING WORKER ──────notes──────▶ AUDIO THREAD ──▶ speaker
-                   model → tracker →                   synth, echo, hall
-                   poses → performer                        │
+                   model → tracker →                   instruments, loops,
+                   poses → performer                   clock, effects
                          │                                  │ waveform
                          └──hands, events──▶ MAIN THREAD ◀──┘
                                              visuals, interface
@@ -39,11 +40,12 @@ involved, so a slow frame of visuals can never delay or drop a note.
 | Folder | Job | Knows about |
 | --- | --- | --- |
 | `src/tracking` | Camera, model, hand identity over time | Pixels and landmarks |
-| `src/gesture` | Poses, and what they mean musically | Landmarks and notes; no camera, audio or screen |
-| `src/music` | Scales, and height to note | Numbers only |
-| `src/audio` | Synth (`dsp.ts`), audio thread (`worklet.ts`), lifecycle (`engine.ts`) | Commands: note on, glide, shape, off |
+| `src/gesture` | Poses, swipes, strums, calibration, and what they mean musically | Landmarks and notes; no camera, audio or screen |
+| `src/music` | Scales, chords, moods, backing patterns, and the plan they add up to | Numbers only |
+| `src/audio` | Instruments (`voices`, `drums`, `guitar`), `effects`, clock and loops (`band`), audio thread (`worklet`), lifecycle (`engine`) | Commands: note on, strum, glide, off |
 | `src/render` | Everything drawn | Reads results; sends nothing back |
-| `src/ui`, `src/app` | Screens, tutorial, starting and stopping | The public face of the others |
+| `src/app` | `Director` (all settings, loops and undo), sessions, starting and stopping | The public face of the others |
+| `src/ui` | Screens, panels, tutorial | The `Director` |
 
 `src/core/types.ts` defines every message that crosses between them.
 
@@ -65,34 +67,39 @@ involved, so a slow frame of visuals can never delay or drop a note.
 | App left | Camera and sound stop at once; one tap to continue |
 | Phone call stops the audio | Status says so; any tap resumes |
 
-## Roadmap
+## The band
 
-Each phase starts when the one before works on real phones.
+`src/audio/band.ts` runs inside the audio thread and counts samples, so no musical timing depends on a JavaScript timer.
 
-**Phase 1, core instrument: built.** Still open: measure delay and tracking speed on real Android and iOS phones.
+- **Loops hold commands, not sound:** note on, strum, glide, off, each with a position in beats. They are small, follow
+  tempo and key changes, and can be saved, muted and undone. The backing drums, bass and chords are the same kind of loop.
+- **Quantizing** moves a note forward to the grid if it is early, and plays it at once if it is late. A live note is
+  never held back by more than a fraction of a beat; a recorded one is stored exactly on the grid.
+- **Switching instrument** changes only what the hands play, so everything else keeps going.
+- **Chords advance** with the bars when the beat plays, or every four strums when it does not.
 
-**Lead guitar and solo guide: built early, by request.** `src/audio/guitar.ts` models plucked strings, a pickup and an
-overdriven amp behind the same commands as the synth. `src/music/solo.ts` reads tabs, fits them to the ladder and keeps
-the player's place. This is one tone played with one hand per note, not yet the full guitar mode below.
+## One source of truth
 
-**Phase 2, music engine.** A transport clock inside the audio thread, counted in samples, so nothing musical depends on
-a JavaScript timer. Commands gain an optional beat position for quantizing. `Voice` becomes one of several voice types
-behind `Synth` for the eight instruments; the drum machine and effects chain sit beside them. Swipe becomes a new
-output of the gesture layer. Moods set scale, key, tempo and instrument together.
+`src/app/director.ts` holds every choice the player has made. It works out a `Plan` (the notes under the hands, their
+labels, the chords, the backing parts) and sends the audio thread and the tracking worker only what changed. Panels
+read from it and call it; they keep no state of their own. A saved session is a copy of its settings and loops.
 
-**Phase 3, performance.** Two-hand roles in `Performer`, chosen by the user, including volume from the distance between
-hands. Loops record *commands with beat positions*, not audio: small, quantizable after the fact, easy to undo, and
-playable on another instrument. Sessions are saved as those same events in local storage.
+Settings and loops are kept in local storage, sessions in IndexedDB. Nothing leaves the phone.
 
-**Phase 4, polish.** Remaining screens (instrument library, session library), per-user calibration, performance tuning.
+## State of things
 
-**Electric Guitar.** It fits these seams without changing them, after Phase 3 because it needs two-hand roles and the
-clock:
+Every phase of the brief is built. What has been checked, and how:
 
-- *Playing.* A second performer beside the current one. Left hand: string from height, fret from sideways position,
-  pinch to lock. Right hand: a strum when the fingertips cross the virtual strings, with the crossing speed as
-  picking strength and a dead zone plus a direction change required before the next strum.
-- *Sound.* The string model exists. Still to come: sympathetic strings, more tones, and separate drive, amp and
-  cabinet stages. Bends, slides, vibrato and hammer-ons
-  change the length of a string that is already ringing, which samples do poorly.
-- *Switching.* Synth and guitar live in the same audio thread, so changing between them does not interrupt loops.
+| Checked | How |
+| --- | --- |
+| Gestures, music, loops, sound | Unit tests, on real hand data where hands are involved |
+| The whole app | Chromium, fed clips made from photographs of real hands |
+| Android | APK built on every push |
+| iPhone | Built and started on a simulator on every push |
+
+Still open, because it needs people and phones in hand:
+
+- Delay, tracking speed and heat on real Android and iOS phones. The status pill shows the numbers.
+- How well swipes, strums and bends suit real playing. The clips use still photographs that are moved around, so
+  they have no motion blur. The numbers to adjust are at the top of `src/gesture/motion.ts` and `guitarHands.ts`.
+- Signing and publishing to the Play Store and App Store.

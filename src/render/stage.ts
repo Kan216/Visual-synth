@@ -1,22 +1,30 @@
-import type { HandView, StageEvent, TrackingFrame } from '../core/types';
-import { LADDER_BOTTOM, LADDER_TOP, stepY } from '../music/scale';
+import type { Family } from '../audio/patches';
+import type { GuitarView, HandView, Range, StageEvent, TrackingFrame } from '../core/types';
+import { fretX, NECK, padAt, side, stringY, STRINGS } from '../gesture/neck';
+import { FULL_RANGE, stepY } from '../music/scale';
 import { program, stream, target, texture } from './gl';
 import * as S from './shaders';
 
 type RGB = [number, number, number];
 
-const PALETTE: RGB[] = [
-  [0.16, 0.38, 1.0], // electric blue, low notes
-  [0.1, 0.85, 1.0], // cyan
-  [0.55, 0.28, 1.0], // violet
-  [1.0, 0.2, 0.7], // magenta, high notes
-];
+/** Four colours per instrument, from low notes to high. */
+const PALETTES: Record<Family, RGB[]> = {
+  lead: [[0.16, 0.38, 1.0], [0.1, 0.85, 1.0], [0.55, 0.28, 1.0], [1.0, 0.2, 0.7]],
+  keys: [[0.5, 0.25, 1.0], [0.2, 0.45, 1.0], [0.1, 0.85, 1.0], [0.65, 0.9, 1.0]],
+  pad: [[0.3, 0.2, 1.0], [0.6, 0.3, 1.0], [0.95, 0.3, 0.9], [1.0, 0.55, 0.85]],
+  bass: [[0.1, 0.2, 1.0], [0.35, 0.15, 1.0], [0.75, 0.15, 1.0], [1.0, 0.15, 0.6]],
+  drums: [[1.0, 0.15, 0.6], [0.7, 0.3, 1.0], [0.2, 0.5, 1.0], [0.2, 0.95, 1.0]],
+  pluck: [[0.1, 0.7, 1.0], [0.3, 1.0, 0.95], [0.45, 0.5, 1.0], [0.85, 0.35, 1.0]],
+  bell: [[0.3, 0.55, 1.0], [0.5, 0.85, 1.0], [0.75, 0.75, 1.0], [0.95, 0.7, 1.0]],
+  air: [[0.15, 0.3, 0.9], [0.3, 0.55, 1.0], [0.55, 0.5, 1.0], [0.75, 0.6, 1.0]],
+  guitar: [[1.0, 0.2, 0.65], [0.75, 0.3, 1.0], [0.3, 0.45, 1.0], [0.1, 0.9, 1.0]],
+};
 
 /** Colour of a note, from 0 (lowest) to 1 (highest). */
-export function pitchColour(k: number): RGB {
-  const x = Math.min(0.9999, Math.max(0, k)) * (PALETTE.length - 1);
+function pitchColour(palette: RGB[], k: number): RGB {
+  const x = Math.min(0.9999, Math.max(0, k)) * (palette.length - 1);
   const i = Math.floor(x);
-  return PALETTE[i].map((v, c) => v + (PALETTE[i + 1][c] - v) * (x - i)) as RGB;
+  return palette[i].map((v, c) => v + (palette[i + 1][c] - v) * (x - i)) as RGB;
 }
 
 const BONES = [
@@ -57,6 +65,22 @@ export class Stage {
   private target: number | null = null;
   /** Fingers are keys, so the ladder of lines is put away. */
   fingerStyle = false;
+  /** Chords shown on the guitar's neck, or null when no guitar is worn. */
+  private neck: { mode: GuitarView['mode']; chords: number; swapped: boolean } | null = null;
+  private guitar: GuitarView | null = null;
+  private neckShown = 0;
+  /** How hard each string is shaking, and when it was hit. */
+  private readonly strings = Array.from({ length: STRINGS }, () => ({ shake: 0, at: 0 }));
+  private readonly padGlow = new Array<number>(9).fill(0);
+  private steps = 11;
+  private palette: RGB[] = PALETTES.lead.map((c) => [...c]);
+  private paletteTarget = PALETTES.lead;
+  /** Where the ladder is now, easing towards what suits the player. */
+  readonly range: Range = { ...FULL_RANGE };
+  private rangeTarget: Range = FULL_RANGE;
+  private pulseOfBeat = 0;
+  /** The distance between two hands is setting the volume. */
+  private volume: number | null = null;
   private flip = 0;
   private slow = 0;
   private ratio = Math.min(devicePixelRatio || 1, 2);
@@ -65,10 +89,7 @@ export class Stage {
   /** Smoothed drawing rate, for the diagnostics readout. */
   fps = 60;
 
-  constructor(
-    private readonly canvas: HTMLCanvasElement,
-    private readonly steps: number,
-  ) {
+  constructor(private readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', {
       alpha: false,
       antialias: false,
@@ -108,6 +129,23 @@ export class Stage {
     }
   }
 
+  /** How many notes are under the hands, and whose colours to wear. */
+  setInstrument(steps: number, family: Family): void {
+    this.steps = steps;
+    this.paletteTarget = PALETTES[family];
+  }
+
+  /** Puts on a guitar, or takes it off. */
+  setNeck(neck: Stage['neck']): void {
+    this.neck = neck;
+    if (!neck) this.guitar = null;
+  }
+
+  /** Called on every beat of the clock. */
+  beat(strong: boolean): void {
+    this.pulseOfBeat = Math.max(this.pulseOfBeat, (strong ? 1 : 0.55) * (this.calm ? 0.35 : 1));
+  }
+
   /** Points out one step of the ladder as the next to play, or none. */
   setTarget(step: number | null): void {
     this.target = step;
@@ -126,6 +164,9 @@ export class Stage {
   /** Takes in a tracking result. */
   show(frame: TrackingFrame): void {
     this.mutedTarget = frame.instrument === 'muted' ? 1 : 0;
+    this.rangeTarget = frame.range;
+    this.guitar = frame.guitar;
+    this.volume = frame.volume;
     const seen = new Set<number>();
     for (const hand of frame.hands) {
       seen.add(hand.id);
@@ -138,7 +179,7 @@ export class Stage {
           trail: [...hand.points],
           presence: 0,
           glow: 0,
-          c: pitchColour(hand.step / (this.steps - 1)),
+          c: this.colour(hand.step),
         });
       }
     }
@@ -148,10 +189,30 @@ export class Stage {
   }
 
   private react(e: StageEvent): void {
-    if (!('step' in e)) {
-      this.pulse(e.x, e.y, 0.85, e.type === 'mute' ? [0.7, 0.75, 0.9] : PALETTE[1]);
+    if (e.type === 'swipe') {
+      for (let i = 0; i < 5; i++) {
+        this.burst(e.x - e.direction * i * 0.12, e.y, 12, this.palette[i % 4], 0.35, e.direction);
+      }
+      this.pulse(e.x, e.y, 0.5, this.palette[1]);
+    } else if (e.type === 'strum') {
+      // Energy runs from the strumming hand along the neck.
+      const c = this.palette[e.down ? 1 : 2];
+      this.pulse(e.x, e.y, 0.35 + e.velocity * 0.5, c);
+      this.burst(e.x, e.y, 16 + e.velocity * 30, c, 0.5, 0, e.down ? 1 : -1);
+      this.strings.forEach((s, i) => {
+        s.shake = 0.35 + e.velocity * 0.65;
+        s.at = this.then + (e.down ? i : STRINGS - 1 - i) * 12;
+      });
+    } else if (e.type === 'pick') {
+      const string = Math.min(STRINGS - 1, Math.max(0, e.string));
+      this.strings[string] = { shake: 0.4 + e.velocity * 0.6, at: this.then };
+      const c = this.stringColour(string);
+      this.pulse(e.x, e.y, 0.3 + e.velocity * 0.3, c);
+      this.burst(side(NECK.right, this.neck?.swapped ?? false), stringY(string), 18, c, 0.35);
+    } else if (!('step' in e)) {
+      this.pulse(e.x, e.y, 0.85, e.type === 'mute' ? [0.7, 0.75, 0.9] : this.palette[1]);
     } else {
-      const c = pitchColour(e.step / (this.steps - 1));
+      const c = this.colour(e.step);
       const strong = e.type === 'noteOn';
       // Chords land close together, and their waves add up.
       const share = this.fingerStyle ? 0.3 : 1;
@@ -165,14 +226,15 @@ export class Stage {
     if (this.pulses.length > S.PULSES) this.pulses.shift();
   }
 
-  private burst(x: number, y: number, count: number, c: RGB, speed: number): void {
+  /** `push` and `drop` send the sparks sideways or downwards. */
+  private burst(x: number, y: number, count: number, c: RGB, speed: number, push = 0, drop = 0): void {
     if (this.calm) count *= 0.25;
     for (let i = 0; i < count && this.particles.length < MAX_PARTICLES; i++) {
       const a = Math.random() * Math.PI * 2;
       const v = speed * (0.15 + Math.random() ** 2);
       this.particles.push({
         x, y,
-        vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+        vx: Math.cos(a) * v + push * speed * (0.5 + Math.random()), vy: Math.sin(a) * v + drop * speed * (0.5 + Math.random()),
         age: 0,
         life: 0.5 + Math.random() * 0.9,
         size: 0.006 + Math.random() ** 3 * 0.022,
@@ -200,6 +262,12 @@ export class Stage {
     this.level += (loud - this.level) * (loud > this.level ? 0.5 : 0.08);
     this.muted += (this.mutedTarget - this.muted) * (1 - Math.exp(-dt * 9));
     this.presence += ((this.video ? 1 : 0) - this.presence) * (1 - Math.exp(-dt * 3));
+    this.pulseOfBeat *= Math.exp(-dt * 5);
+    const slow = 1 - Math.exp(-dt * 4);
+    this.palette.forEach((c, i) => c.forEach((v, k) => (c[k] = v + (this.paletteTarget[i][k] - v) * slow)));
+    this.range.top += (this.rangeTarget.top - this.range.top) * slow;
+    this.range.bottom += (this.rangeTarget.bottom - this.range.bottom) * slow;
+    this.neckShown += ((this.neck && this.video ? 1 : 0) - this.neckShown) * (1 - Math.exp(-dt * 6));
     this.advance(dt, aspect);
 
     // Trails, on a small texture: soft by nature, and cheap.
@@ -241,6 +309,8 @@ export class Stage {
     p.lines.clear();
     p.dots.clear();
     this.drawWave(wave, time, aspect);
+    if (this.neckShown > 0.01) this.drawNeck(time, aspect);
+    if (this.volume !== null) this.drawDistance(this.volume, time, aspect);
     for (const a of this.actors.values()) this.drawHand(a, wave, aspect);
     this.drawTarget(time, aspect);
     for (const q of this.particles) {
@@ -260,7 +330,7 @@ export class Stage {
       for (let i = 0; i < a.points.length; i++) a.points[i] += (h.points[i] - a.points[i]) * ease;
       a.presence += ((h.visible ? 1 : 0) - a.presence) * (1 - Math.exp(-dt * 10));
       a.glow += ((h.sounding ? 1 : 0) - a.glow) * (1 - Math.exp(-dt * 14));
-      const c = pitchColour(h.step / (this.steps - 1));
+      const c = this.colour(h.step);
       for (let i = 0; i < 3; i++) a.c[i] += (c[i] - a.c[i]) * ease * 0.6;
       if (h.sounding && !this.calm && Math.random() < dt * 40) {
         const speed = 0.18 + this.level * 0.25;
@@ -300,9 +370,13 @@ export class Stage {
     gl.uniform1f(b.at('presence'), this.videoTime >= 0 ? this.presence : 0);
     gl.uniform1f(b.at('level'), this.level);
     gl.uniform1f(b.at('muted'), this.muted);
-    gl.uniform1f(b.at('ladder'), video && !this.fingerStyle ? this.steps : 0);
-    gl.uniform1f(b.at('top'), LADDER_TOP);
-    gl.uniform1f(b.at('bottom'), LADDER_BOTTOM);
+    gl.uniform1f(b.at('ladder'), video && !this.fingerStyle && !this.neck ? this.steps : 0);
+    gl.uniform1f(b.at('top'), this.range.top);
+    gl.uniform1f(b.at('bottom'), this.range.bottom);
+    gl.uniform1f(b.at('beat'), this.pulseOfBeat);
+    // Deep versions of the instrument's own colours.
+    const deep = (c: RGB) => c.map((v) => v * v * 0.6 + 0.02);
+    gl.uniform3fv(b.at('room[0]'), [this.palette[0], this.palette[2], this.palette[3]].flatMap(deep));
     const pulses = new Float32Array(S.PULSES * 4);
     const tints = new Float32Array(S.PULSES * 3);
     this.pulses.forEach((u, i) => {
@@ -320,7 +394,7 @@ export class Stage {
     });
     if (this.target !== null && !this.fingerStyle) {
       lanes.set([this.target, 0.55 + 0.25 * Math.sin(time * 6), 0.5, 1], 8);
-      laneTints.set(pitchColour(this.target / (this.steps - 1)), 6);
+      laneTints.set(this.colour(this.target), 6);
     }
     gl.uniform4fv(b.at('lanes[0]'), lanes);
     gl.uniform3fv(b.at('laneTints[0]'), laneTints);
@@ -333,7 +407,7 @@ export class Stage {
     const { orb, empty } = this.parts;
     const pose = a.hand.pose;
     // Fingers that are keys must stay easy to see.
-    const lit = a.hand.fingers ? 0.25 : pose === 'open' ? 0.85 : pose === 'pinch' ? 0.6 : pose === 'fist' ? 0 : 0.4;
+    const lit = a.hand.fingers || this.neck ? 0.25 : pose === 'open' ? 0.85 : pose === 'pinch' ? 0.6 : pose === 'fist' ? 0 : 0.4;
     const power = a.presence * lit * (1 - this.muted * 0.85);
     if (power < 0.01) return;
     let x = 0, y = 0;
@@ -350,7 +424,7 @@ export class Stage {
     gl.uniform1f(orb.at('level'), this.level * a.glow);
     gl.uniform1f(orb.at('closeness'), a.hand.closeness);
     gl.uniform3fv(orb.at('tint'), a.c);
-    gl.uniform3fv(orb.at('tint2'), PALETTE[2]);
+    gl.uniform3fv(orb.at('tint2'), this.palette[2]);
     gl.bindVertexArray(empty);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -411,17 +485,103 @@ export class Stage {
   /** Shows the way from the player's fingertips to the next note. */
   private drawTarget(time: number, aspect: number): void {
     if (this.target === null || this.fingerStyle) return;
-    const y = stepY(this.target, this.steps);
-    const c = pitchColour(this.target / (this.steps - 1));
+    const y = stepY(this.target, this.steps, this.range);
+    const c = this.colour(this.target);
     for (const a of this.actors.values()) {
-      const near = Math.abs(tipY(a) - y) < (LADDER_BOTTOM - LADDER_TOP) / this.steps / 2;
+      const near = Math.abs(tipY(a) - y) < (this.range.bottom - this.range.top) / this.steps / 2;
       if (!near) this.segment(tipX(a), tipY(a), tipX(a), y, 0.004, c, a.presence * 0.5, aspect);
       this.parts.dots.push(tipX(a), y, 0.05 + 0.012 * Math.sin(time * 6), ...c, a.presence);
     }
   }
 
+  private stringColour(string: number): RGB {
+    return pitchColour(this.palette, string / (STRINGS - 1));
+  }
+
+  /** The air guitar: six strings of light, with frets or chords along them. */
+  private drawNeck(time: number, aspect: number): void {
+    const { neck, guitar: g } = this;
+    if (!neck) return;
+    const show = this.neckShown * (1 - this.muted * 0.6);
+    const across = (x: number) => side(x, neck.swapped);
+    const held = g?.fretting ?? false;
+
+    const uprights = neck.mode === 'lead' ? Array.from({ length: 14 }, (_, i) => fretX(i) - (fretX(1) - fretX(0)) / 2) : [NECK.left, NECK.right];
+    uprights.forEach((x, i) => {
+      const nut = i === (neck.mode === 'lead' ? 1 : 0);
+      this.segment(across(x), NECK.top - 0.012, across(x), NECK.bottom + 0.012, nut ? 0.006 : 0.0035, this.palette[2], show * (nut ? 0.6 : 0.22), aspect);
+    });
+
+    for (let s = 0; s < STRINGS; s++) {
+      const { shake, at } = this.strings[s];
+      const age = Math.max(0, (this.then - at) / 1000);
+      const swing = this.then < at ? 0 : shake * Math.exp(-age * 1.8);
+      const c = this.stringColour(s);
+      const here = neck.mode === 'lead' && g?.fretting && g.string === s;
+      const y = stringY(s);
+      const n = swing > 0.02 ? 30 : 2;
+      const pressAt = here ? across(fretX(g.fret)) : 0;
+      const line = Array.from({ length: n + 1 }, (_, i) => {
+        const u = i / n;
+        const x = NECK.left + u * (1 - NECK.left - 0.02);
+        const wobble = Math.sin(u * Math.PI) * Math.sin(u * Math.PI * (3 + s * 0.6) + time * (38 + s * 6)) * swing * 0.009;
+        return [across(x), y + wobble];
+      });
+      const bright = show * Math.min(1, (here ? 0.75 : 0.3) + swing * 0.8);
+      this.path(line, (0.0075 - s * 0.0006) * (1 + swing * 0.6), c, () => bright, aspect);
+      if (here) {
+        const lift = g.bend * 0.012;
+        this.parts.dots.push(pressAt, y - lift, g.pressed ? 0.075 : 0.05, ...c, show);
+        this.ring(pressAt, y - lift, g.pressed ? 0.024 : 0.03, null, c, show * (g.pressed ? 1 : 0.6), aspect);
+      }
+    }
+
+    // Which way the next stroke goes, over the picking end.
+    if (g?.picking) {
+      const x = across(0.8);
+      const beat = 0.35 + this.pulseOfBeat * 0.6;
+      this.segment(x, NECK.top - 0.03, x, NECK.bottom + 0.03, 0.004, this.palette[1], show * beat * 0.5, aspect);
+    }
+
+    if (neck.mode === 'lead') return;
+    for (let i = 0; i < neck.chords; i++) {
+      const p = padAt(i, neck.chords);
+      const on = this.chordOn === i;
+      this.padGlow[i] += ((on ? 1 : 0) - this.padGlow[i]) * 0.2;
+      const k = this.padGlow[i];
+      const c = pitchColour(this.palette, i / Math.max(1, neck.chords - 1));
+      const [w, h] = [p.w / 2 - 0.012, p.h / 2 - 0.012 * aspect];
+      const x = across(p.x);
+      const alpha = show * (0.16 + k * (held ? 0.85 : 0.5));
+      this.segment(x - w, p.y - h, x + w, p.y - h, 0.0035, c, alpha, aspect);
+      this.segment(x - w, p.y + h, x + w, p.y + h, 0.0035, c, alpha, aspect);
+      this.segment(x - w, p.y - h, x - w, p.y + h, 0.0035, c, alpha, aspect);
+      this.segment(x + w, p.y - h, x + w, p.y + h, 0.0035, c, alpha, aspect);
+      if (k > 0.05) this.segment(x - w, p.y, x + w, p.y, h * 2.1, c, k * show * 0.22, aspect);
+    }
+  }
+
+  /** The chord to light up: the one under the hand, or the one the song is on. */
+  chordOn = -1;
+
+  /** A thread between the hands that thickens with the volume it sets. */
+  private drawDistance(volume: number, time: number, aspect: number): void {
+    const [a, b] = [...this.actors.values()].filter((h) => h.hand.visible);
+    if (!a || !b) return;
+    const centre = (h: Actor) => [(h.points[0] + h.points[18]) / 2, (h.points[1] + h.points[19]) / 2];
+    const [p, q] = [centre(a), centre(b)];
+    const n = 28;
+    const line = Array.from({ length: n + 1 }, (_, i) => {
+      const u = i / n;
+      const wave = Math.sin(u * Math.PI) * Math.sin(u * 14 - time * 7) * 0.012 * volume;
+      return [p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u + wave];
+    });
+    const strength = Math.min(a.presence, b.presence) * (0.2 + volume * 0.5);
+    this.path(line, 0.004 + volume * 0.007, this.palette[1], (i) => strength * Math.sin((i / n) * Math.PI), aspect);
+  }
+
   private colour(step: number): RGB {
-    return pitchColour(step / (this.steps - 1));
+    return pitchColour(this.palette, step / Math.max(1, this.steps - 1));
   }
 
   /** The waveform along the bottom; on the home screen, a slow idle swell. */
@@ -429,7 +589,7 @@ export class Stage {
     const n = 90;
     const idle = 1 - this.presence;
     const base = 0.8 - idle * 0.26;
-    const colours: RGB[] = [PALETTE[1], PALETTE[2], PALETTE[3]];
+    const colours: RGB[] = [this.palette[1], this.palette[2], this.palette[3]];
     for (let k = 0; k < (idle > 0.02 ? 3 : 1); k++) {
       const strength = k === 0 ? 0.5 + idle * 0.4 : idle * 0.6;
       const taper = (i: number) => Math.sin((i / n) * Math.PI) ** 1.5;

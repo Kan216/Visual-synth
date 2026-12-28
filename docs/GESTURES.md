@@ -6,16 +6,35 @@
 | --- | --- | --- |
 | Open palm | Fingers straight and spread, thumb away from index | Instrument becomes active; clears a mute |
 | Pinch | Thumb tip meets index tip | Note on. Closing faster is louder. Opening releases it |
-| Height | Midpoint of the two fingertips | One of 11 notes, A minor pentatonic, A3 to A5. Moving while pinched glides |
+| Height | Midpoint of the two fingertips | One of the notes of the key. Moving while pinched glides |
 | Sideways | The same midpoint | Filter brightness, left dark to right bright |
+| Distance between hands | The two palms, while one is open | Volume: apart is loud, together is quiet |
+| Swipe | An open hand crossing 26% of the screen within 280 ms | Next or previous effect |
 | Fist | Fingers curled into the palm | Releases everything and mutes until a palm opens |
 
 A pinch also wakes the instrument the first time, so nobody is met with silence for skipping the palm.
 After a fist, only an open palm brings the sound back.
 
+**Two hands.** Under **Hands**, choose *Both play*, where each hand plays its own notes and an open one sets the volume,
+or *One picks, one plays*, where one hand's height chooses the note and the other pinches to play it and sets the depth
+of the effect with its height. *Swap hands* mirrors the roles.
+
+## Electric guitar
+
+Hands are told apart by where they are: one over the neck, the other over the strings beside it.
+
+| Mode | Neck hand | Other hand |
+| --- | --- | --- |
+| Easy | Optional: holds one of the song's chords | Sweep up or down to strum; pinch for a melody note that always fits |
+| Chords | Holds one of nine chords | Sweep to strum; pinch to pick one string |
+| Lead | Height is the string, sideways is the fret | Sweep or pinch to pick. Pinching on the neck hammers on; then sideways slides, up and down bends |
+
+A stroke fires once, at the moment the hand is fast enough and has come far enough. The next needs a change of
+direction or a pause, so a single movement can never strum twice. Speed sets how hard it is struck.
+
 ## Finger keys
 
-The **Pinch / Fingers** button switches to a second style, where every finger is a key.
+Under **Hands**, *Finger keys* is a second style, where every finger is a key.
 
 | Gesture | Read from | Effect |
 | --- | --- | --- |
@@ -47,9 +66,14 @@ camera cancel out. `src/gesture/poseMachine.ts` turns those into exactly one pos
 
 - **Two thresholds.** Every pose is harder to enter than to stay in. A pinch starts below 0.27 palm lengths and ends
   above 0.42.
+- **Fitting the player.** The pinch threshold follows how closely your own fingertips measure when they touch (0.22 to
+  0.36), and the height of the note ladder follows how large your hand appears when you first hold it open. *Learn my
+  hands again* starts over.
 - **Dwell.** Open palm must hold for 100 ms and fist for 170 ms. An unmistakable pinch counts at once.
 - **Retrigger guard.** Two pinches cannot be less than 70 ms apart.
 - **Occlusion.** A hidden hand keeps its note for 280 ms, then releases it.
+- **Fast hands.** The model can briefly see a moving hand twice, at its old and new place. If the old one vanishes within
+  260 ms they are treated as one, so a swipe or strum is not lost.
 - **Note boundaries.** The hand must pass 22% into the next note before it changes, so a tremble does not trill.
 - **Smoothing.** Positions use a One Euro filter: steady when still, no added lag when moving.
 

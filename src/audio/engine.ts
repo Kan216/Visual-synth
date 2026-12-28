@@ -1,5 +1,5 @@
 import workletUrl from './worklet?worker&url';
-import type { AudioCommand } from '../core/types';
+import type { AudioCommand, AudioReport } from '../core/types';
 
 /** Owns the AudioContext. Everything that makes sound lives in the worklet. */
 export class AudioEngine {
@@ -7,6 +7,9 @@ export class AudioEngine {
   private node: AudioWorkletNode | null = null;
   private analyser: AnalyserNode | null = null;
   private starting: Promise<void> | null = null;
+  private tape: MediaRecorder | null = null;
+  private parts: Blob[] = [];
+  onReport: (report: AudioReport) => void = () => {};
 
   /**
    * Must be called directly from a tap: phones only let sound start from one.
@@ -34,6 +37,7 @@ export class AudioEngine {
       numberOfInputs: 0,
       outputChannelCount: [2],
     });
+    node.port.onmessage = (e: MessageEvent<AudioReport>) => this.onReport(e.data);
     const analyser = context.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0.75;
@@ -52,6 +56,36 @@ export class AudioEngine {
 
   send(command: AudioCommand): void {
     this.node?.port.postMessage(command);
+  }
+
+  /** Whether this device can keep a performance as a sound file. */
+  static get canTape(): boolean {
+    return typeof MediaRecorder !== 'undefined';
+  }
+
+  /** Starts keeping what the app plays. This is the app's own sound; no microphone is involved. */
+  startTape(): void {
+    if (!this.context || !this.analyser || this.tape) return;
+    const out = this.context.createMediaStreamDestination();
+    this.analyser.connect(out);
+    const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t));
+    this.tape = new MediaRecorder(out.stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 160_000 });
+    const parts: Blob[] = (this.parts = []);
+    this.tape.addEventListener('dataavailable', (e) => e.data.size && parts.push(e.data));
+    this.tape.addEventListener('stop', () => this.analyser?.disconnect(out));
+    this.tape.start(1000);
+  }
+
+  /** Ends the recording and hands it over, or null when none was running. */
+  stopTape(): Promise<Blob | null> {
+    const tape = this.tape;
+    this.tape = null;
+    if (!tape || tape.state === 'inactive') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const parts = this.parts;
+      tape.addEventListener('stop', () => resolve(new Blob(parts, { type: tape.mimeType })));
+      tape.stop();
+    });
   }
 
   /** Phone calls and app switches can stop audio behind our back. */

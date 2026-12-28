@@ -25,6 +25,12 @@ export interface TrackedHand {
 
 /** Keep a vanished hand (and its note) alive this long, to ride out occlusion. */
 export const HOLD_MS = 280;
+/**
+ * When a hand moves fast the model can briefly report it twice: a leftover at
+ * the old place, which keeps the hand's identity, and the real one, which looks
+ * new. If the old one vanishes within this time, they were one hand.
+ */
+const HANDOVER_MS = 260;
 /** A new hand must be seen for this long before it can play, to reject flashes. */
 const CONFIRM_MS = 30;
 
@@ -84,6 +90,7 @@ export class HandTracker {
     }
 
     for (const track of this.tracks) if (!usedTracks.has(track)) track.visible = false;
+    this.handOver(t);
     this.tracks = this.tracks.filter((k) => k.visible || t - k.seenAt < HOLD_MS);
 
     for (const hand of hands) {
@@ -112,6 +119,16 @@ export class HandTracker {
     }
 
     return this.tracks.filter((k) => t - k.bornAt >= CONFIRM_MS).sort((a, b) => a.id - b.id);
+  }
+
+  private handOver(t: number): void {
+    const [a, b] = this.tracks;
+    if (!b || a.visible === b.visible) return;
+    const [gone, real] = a.visible ? [b, a] : [a, b];
+    if (t - real.bornAt > HANDOVER_MS || gone.bornAt >= real.bornAt || this.gap(gone.palm, real.palm) > 0.35) return;
+    real.id = gone.id;
+    real.bornAt = gone.bornAt;
+    this.tracks = [real];
   }
 
   private follow(k: Track, d: Detection, points: number[], videoAspect: number, t: number): void {

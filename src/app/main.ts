@@ -2,17 +2,23 @@ import '@fontsource-variable/figtree';
 import '@fontsource-variable/unbounded';
 import '../ui/styles.css';
 import { AudioEngine } from '../audio/engine';
-import type { Instrument, PlayStyle, TrackingFrame } from '../core/types';
-import { FINGER_STEPS, HAND_KEYS } from '../gesture/performer';
-import { noteName, stepY } from '../music/scale';
-import { fitToLadder, readNotes, SoloGuide } from '../music/solo';
+import { patchOf } from '../audio/patches';
+import type { Calibration, Layer, TrackingFrame } from '../core/types';
+import type { Setup } from '../music/setup';
 import { Stage } from '../render/stage';
 import { Camera, CameraError, type CameraProblem } from '../tracking/camera';
 import { TrackingClient } from '../tracking/client';
-import { LADDER } from '../tracking/pipeline';
-import { Coach } from '../ui/coach';
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+import { Coach, PRACTICE, type Way } from '../ui/coach';
+import type { Gesture } from '../ui/demos';
+import { $, setText } from '../ui/dom';
+import { Overlays } from '../ui/overlays';
+import { gesturesPage, libraryPage, sessionsPage, type Page } from '../ui/pages';
+import { buildPanel, PANEL_TITLES, type PanelActions, type PanelName } from '../ui/panels';
+import { PHRASES } from '../ui/phrases';
+import { SoloPlayer } from '../ui/soloGuide';
+import { Director, type Hands } from './director';
+import { newId, Sessions, type Session } from './sessions';
+import { load, save } from './store';
 
 const CAMERA_HELP: Record<CameraProblem, [title: string, text: string]> = {
   denied: [
@@ -28,56 +34,87 @@ const CAMERA_HELP: Record<CameraProblem, [title: string, text: string]> = {
 const audio = new AudioEngine();
 const camera = new Camera();
 const tracking = new TrackingClient();
+const sessions = new Sessions();
 const coach = new Coach($('coach'));
+const director = new Director((c) => audio.send(c), (c) => tracking.setPlay(c), load<Partial<Setup>>('setup', {}));
+const solo = new SoloPlayer(director);
 const startButton = $<HTMLButtonElement>('start');
-const status = $('status');
+const retryButton = $<HTMLButtonElement>('retry');
 const readout = $('readout');
 
-type Screen = 'home' | 'studio' | 'notice';
+type Screen = 'home' | 'studio' | 'notice' | 'page';
 let screen: Screen = 'home';
 /** Bumped whenever a start is abandoned, so a slow one cannot finish late. */
 let attempt = 0;
 let stage: Stage | null = null;
+let overlays: Overlays | null = null;
 
 try {
-  stage = new Stage($<HTMLCanvasElement>('stage'), LADDER.length);
+  stage = new Stage($<HTMLCanvasElement>('stage'));
+  overlays = new Overlays(director, stage);
 } catch (e) {
   console.error(e);
   notice('This phone cannot run Visual Synth', 'It needs a newer browser with WebGL 2.', '', null);
 }
 
-/* ---------- Note names beside the ladder ---------- */
-
-const labels = LADDER.map((midi, step) => {
-  const el = document.createElement('span');
-  el.textContent = noteName(midi);
-  el.style.top = `${stepY(step, LADDER.length) * 100}%`;
-  $('notes').append(el);
-  return el;
-});
-
-/* ---------- Starting and stopping ---------- */
+/* ---------- Moving between screens ---------- */
 
 function go(next: Screen): void {
+  // The phone's own back button leads home from anywhere.
+  if (screen === 'home' && next !== 'home') history.pushState({ away: true }, '');
   screen = next;
   document.body.dataset.screen = next;
   $('notice').hidden = next !== 'notice';
 }
 
+addEventListener('popstate', () => {
+  if (screen === 'home') return;
+  if (panel || solo.sheetOpen) {
+    // Back closes what is on top first.
+    history.pushState({ away: true }, '');
+    if (panel) openPanel(null);
+    else solo.close();
+  } else goHome(true);
+});
+
+function goHome(byBackButton = false): void {
+  if (screen === 'home') return;
+  if (page) closePage();
+  leave();
+  go('home');
+  if (!byBackButton) {
+    // Take our own entry off again, unless the button already did.
+    if (history.state?.away) history.back();
+  }
+}
+
 function notice(title: string, text: string, action: string, onAction: (() => void) | null): void {
   $('notice').querySelector('h2')!.textContent = title;
   $('notice').querySelector('p')!.textContent = text;
-  const retry = $<HTMLButtonElement>('retry');
-  retry.textContent = action;
-  retry.hidden = !onAction;
-  retry.onclick = onAction;
+  retryButton.textContent = action;
+  retryButton.hidden = !onAction;
+  retryButton.onclick = onAction;
   $('back').hidden = !onAction;
   go('notice');
 }
 
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+function toast(text: string): void {
+  const el = $('toast');
+  el.textContent = text;
+  el.dataset.on = '';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => delete el.dataset.on, 2200);
+}
+
+/* ---------- Starting and stopping ---------- */
+
+/** What to do once the studio is open, in place of the usual lesson. */
+let practice: Gesture | null = null;
+
 async function perform(): Promise<void> {
   const mine = ++attempt;
-  startButton.disabled = $<HTMLButtonElement>('retry').disabled = true;
+  startButton.disabled = retryButton.disabled = true;
   startButton.textContent = 'Starting your camera';
   try {
     // Sound and camera must both be asked for inside the tap itself.
@@ -91,17 +128,22 @@ async function perform(): Promise<void> {
     await tracking.load();
     if (mine !== attempt) return;
 
+    if (page) closePage();
     tracking.connectAudio(audio.openPort());
     tracking.setViewport({ aspect: stage!.aspect });
-    tracking.setStyle(style);
+    if (calibration) tracking.calibrate(calibration);
+    director.forgetTracker();
+    director.sync();
     stage!.setVideo(camera.video);
     // Coming back from copying a tab, the solo sheet is still open. Tracking
     // starts when it closes.
-    if ($('sheet').hidden) tracking.start(camera.video);
+    if (!solo.sheetOpen && !panel) tracking.start(camera.video);
     setStatus('Looking for your hands', '');
-    if (guide) coach.dismiss();
-    else coach.begin();
     go('studio');
+    if (practice) coach.teach(PRACTICE[practice.id].lessons);
+    else if (solo.following) coach.dismiss();
+    else coach.begin();
+    practice = null;
     keepAwake(true);
   } catch (e) {
     if (mine !== attempt) return;
@@ -114,11 +156,13 @@ async function perform(): Promise<void> {
       notice('Visual Synth could not start', 'Something went wrong while loading. Try again.', 'Try again', perform);
     }
   } finally {
-    if (mine === attempt) {
-      startButton.disabled = $<HTMLButtonElement>('retry').disabled = false;
-      startButton.textContent = 'Start performing';
-    }
+    if (mine === attempt) resetStart();
   }
+}
+
+function resetStart(): void {
+  startButton.disabled = retryButton.disabled = false;
+  startButton.textContent = 'Start performing';
 }
 
 /** Silence everything and let go of the camera. */
@@ -127,29 +171,29 @@ function halt(): void {
   tracking.stop();
   camera.stop();
   stage?.setVideo(null);
+  if (director.recording) director.record();
+  void endTape();
   void audio.pause();
   keepAwake(false);
-  startButton.disabled = $<HTMLButtonElement>('retry').disabled = false;
-  startButton.textContent = 'Start performing';
+  resetStart();
 }
 
-/** Back to the home screen, forgetting the solo in progress. */
+/** Ends the performance, forgetting the solo in progress. */
 function leave(): void {
+  if (director.playing) director.play(false);
   halt();
+  openPanel(null);
   $('sheet').hidden = true;
-  follow(null);
-  go('home');
+  solo.stop();
+  practice = null;
 }
 
 startButton.addEventListener('click', perform);
-$('close').addEventListener('click', () => {
-  leave();
-});
-$('back').addEventListener('click', () => {
-  leave();
-});
+$('close').addEventListener('click', () => goHome());
+$('back').addEventListener('click', () => goHome());
 $('help').addEventListener('click', () => {
-  follow(null);
+  solo.stop();
+  openPanel(null);
   coach.teach();
 });
 
@@ -167,7 +211,12 @@ tracking.onFailure = (message) => {
 
 // Leaving the app releases the camera at once, for privacy and battery.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden || screen !== 'studio') return;
+  if (!document.hidden) return;
+  if (screen === 'page') {
+    page?.pause?.();
+    void audio.pause();
+  }
+  if (screen !== 'studio') return;
   halt();
   notice('Paused', 'The camera and sound were turned off while you were away.', 'Continue', perform);
 });
@@ -182,190 +231,318 @@ async function keepAwake(on: boolean): Promise<void> {
   }
 }
 
-/* ---------- Instrument ---------- */
+/* ---------- What the player has chosen ---------- */
 
-const NAMES: Record<Instrument, string> = { synth: 'Synth', guitar: 'Guitar' };
-let instrument: Instrument = 'synth';
+let calibration = load<Calibration | null>('calibration', null);
 
-function choose(next: Instrument): void {
-  instrument = next;
-  audio.send({ type: 'instrument', instrument });
-  $('instrument').textContent = NAMES[instrument];
-  $('instrument').setAttribute('aria-label', `Instrument: ${NAMES[instrument]}. Tap to change`);
-}
-$('instrument').addEventListener('click', () => choose(instrument === 'synth' ? 'guitar' : 'synth'));
+/** Which lessons fit the way of playing chosen now. */
+const wayNow = (): Way => director.guitarMode ?? (director.hands.style === 'fingers' ? 'fingers' : director.hands.hands === 'split' ? 'split' : 'pinch');
 
-/* ---------- Playing style ---------- */
-
-const STYLE_STORE = 'visual-synth.style';
-const STYLES: Record<PlayStyle, string> = { pinch: 'Pinch', fingers: 'Fingers' };
-let style: PlayStyle = 'pinch';
-
-function playWith(next: PlayStyle): void {
-  style = next;
-  tracking.setStyle(style);
-  coach.setStyle(style);
-  stage!.fingerStyle = style === 'fingers';
-  document.body.dataset.style = style;
-  $('style').textContent = STYLES[style];
-  $('style').setAttribute('aria-label', `Playing style: ${STYLES[style]}. Tap to change`);
-}
-
-$('style').addEventListener('click', () => {
-  playWith(style === 'pinch' ? 'fingers' : 'pinch');
-  try {
-    localStorage.setItem(STYLE_STORE, style);
-  } catch {
-    // The choice will not be remembered next time; nothing else changes.
+director.onChange = () => {
+  // While a saved session plays, what is in the studio is only set aside.
+  if (!stopSession) {
+    save('setup', director.setup);
+    save('hands', director.hands);
+    save('loops', director.loops);
   }
-  if (guide) showTarget();
-  else coach.begin();
+  show();
+};
+
+/** Brings everything on screen in line with the director. */
+function show(): void {
+  const { setup, plan, hands, guitarMode, playing } = director;
+  stage?.setInstrument(plan.ladder.length, patchOf(setup.patch).family);
+  if (stage) stage.fingerStyle = hands.style === 'fingers' && !guitarMode;
+  document.body.dataset.style = guitarMode ? 'guitar' : hands.style;
+  overlays?.rebuild();
+  coach.setWay(wayNow(), hands.swapped);
+
+  const play = $('play');
+  play.setAttribute('aria-pressed', String(playing));
+  play.setAttribute('aria-label', playing ? 'Stop the beat' : 'Play the beat');
+  setText($('bpm'), `${setup.bpm} BPM`);
+  const { recording } = director;
+  const record = $<HTMLButtonElement>('record');
+  record.dataset.state = recording?.state ?? 'off';
+  record.disabled = !recording && !director.canRecord;
+  setText(record.querySelector('span')!, !recording ? 'Record' : recording.state === 'on' ? `${Math.ceil(recording.beatsLeft)} left` : 'Get ready');
+  $<HTMLButtonElement>('undo').disabled = !director.canUndo;
+  refreshPanel?.();
+}
+
+$('play').addEventListener('click', () => director.play(!director.playing));
+$('record').addEventListener('click', () => {
+  openPanel(null);
+  director.record();
 });
+$('undo').addEventListener('click', () => director.undo());
 
-/** Two hands of fingers reach ten notes. The eleventh is played an octave down. */
-const reach = (step: number) => (style === 'fingers' && step >= FINGER_STEPS ? step - HAND_KEYS : step);
-
-/** Note names that ride on the fingertips. */
-const keys = Array.from({ length: FINGER_STEPS }, () => {
-  const el = document.createElement('span');
-  $('keys').append(el);
-  return { el, text: '', className: '' };
-});
-
-function placeKeys(): void {
-  const shown = style === 'fingers' && screen === 'studio' ? stage!.keys() : [];
-  const { clientWidth: w, clientHeight: h } = $('stage');
-  const target = guide?.target ?? null;
-  keys.forEach((key, i) => {
-    const at = shown[i];
-    key.el.style.opacity = at ? String(at.presence) : '0';
-    if (!at) return;
-    key.el.style.transform = `translate(${at.x * w}px, ${at.y * h}px) translate(-50%, -190%)`;
-    const text = noteName(LADDER[at.step]);
-    const name = at.down ? 'on' : target !== null && reach(target) === at.step ? 'next' : '';
-    if (text !== key.text) key.el.textContent = key.text = text;
-    if (name !== key.className) key.el.className = key.className = name;
-  });
-}
-
-/* ---------- Following a solo ---------- */
-
-/** Our own exercise, for trying the guide without a tab at hand. */
-const PRACTICE_LICK = 'A4 C5 D5 E5 D5 C5 A4 G4 E4 G4 A4 C5 A4 G4 E4 D4 C4 D4 E4 G4 A4';
-const STORE = 'visual-synth.solo';
-const tab = $<HTMLTextAreaElement>('tab');
-const playSolo = $<HTMLButtonElement>('play-solo');
-let guide: SoloGuide | null = null;
-
-function readSolo() {
-  const notes = readNotes(tab.value);
-  const solo = fitToLadder(notes, LADDER);
-  playSolo.disabled = notes.length === 0;
-  const lines: string[] = [];
-  if (notes.length) {
-    lines.push(`${notes.length} ${notes.length === 1 ? 'note' : 'notes'} found.`);
-    if (solo.bent) lines.push(`${solo.bent} not on your ladder, so the closest note is used.`);
-    else lines.push('All of them are on your ladder.');
-    if (solo.shift % 12) {
-      const by = Math.abs(solo.shift);
-      lines.push(
-        `Moved ${solo.shift > 0 ? 'up' : 'down'} ${by} ${by === 1 ? 'semitone' : 'semitones'} to fit, so it will not match the recording's key.`,
-      );
-    } else if (solo.shift) lines.push('Moved by whole octaves, so it stays in the same key.');
-  } else if (tab.value.trim()) {
-    lines.push('No notes found. A tab needs all six string lines, in standard tuning.');
+audio.onReport = (report) => {
+  switch (report.type) {
+    case 'beat': {
+      if (report.playing) stage?.beat(report.beat % 4 === 0);
+      const counting = report.playing && report.beat < 0;
+      setText($('count'), counting ? String(-report.beat) : '');
+      if (report.playing !== director.playing) {
+        director.playing = report.playing;
+        show();
+      }
+      break;
+    }
+    case 'recording':
+      director.recording = report.state === 'off' ? null : { state: report.state, beatsLeft: report.beatsLeft };
+      show();
+      break;
+    case 'recorded':
+      if (director.recorded(report.layer)) toast('Loop added');
+      else toast('Nothing was played, so no loop was made');
+      break;
+    case 'chord':
+      director.chordAt = report.index;
+      break;
+    case 'load':
+      audioLoad = report.share;
+      break;
   }
-  $('fit').textContent = lines.join(' ');
-  return solo;
-}
+};
 
-/** Tracking rests while the sheet is open, so that typing does not play notes. */
-function openSheet(): void {
-  tracking.stop();
-  try {
-    tab.value ||= localStorage.getItem(STORE) ?? '';
-  } catch {
-    // Storage is off; start with an empty box.
+/* ---------- Panels ---------- */
+
+let panel: PanelName | null = null;
+let refreshPanel: (() => void) | null = null;
+
+const panelActions: PanelActions = {
+  solo: () => {
+    openPanel(null);
+    solo.open();
+  },
+  teach: () => {
+    openPanel(null);
+    coach.teach();
+  },
+  recalibrate: () => {
+    calibration = null;
+    save('calibration', null);
+    openPanel(null);
+    tracking.calibrate(null);
+    toast('Hold up an open palm, then pinch');
+  },
+  saveSession: (name) => keep(name, null),
+  tape: () => {
+    openPanel(null);
+    startTape();
+  },
+  canTape: AudioEngine.canTape,
+  preview: listenTo,
+};
+
+/** Hands rest while a panel is open, so reaching for the screen plays nothing. The music goes on. */
+function openPanel(next: PanelName | null): void {
+  if (next === panel) return;
+  const was = panel;
+  panel = next;
+  $('panel').hidden = !next;
+  for (const b of document.querySelectorAll<HTMLElement>('[data-panel]')) b.setAttribute('aria-pressed', String(b.dataset.panel === next));
+  if (!next) {
+    refreshPanel = null;
+    $('panel-body').replaceChildren();
+    audio.send({ type: 'preview', patch: director.setup.patch, effects: director.setup.effects, notes: [] });
+    if (screen === 'studio' && !solo.sheetOpen) tracking.start(camera.video);
+    if (screen === 'studio' && was) {
+      setStatus('Looking for your hands', '');
+      // A new way of playing introduces itself the first time.
+      if (!solo.following) coach.begin();
+    }
+    return;
   }
-  readSolo();
-  $('sheet').hidden = false;
-}
-
-function closeSheet(): void {
-  tab.blur();
-  $('sheet').hidden = true;
-  if (screen === 'studio') tracking.start(camera.video);
-}
-
-$('solo').addEventListener('click', openSheet);
-$('cancel-solo').addEventListener('click', closeSheet);
-tab.addEventListener('input', readSolo);
-$('lick').addEventListener('click', () => {
-  tab.value = PRACTICE_LICK;
-  readSolo();
-});
-playSolo.addEventListener('click', () => {
-  const { steps } = readSolo();
-  try {
-    localStorage.setItem(STORE, tab.value);
-  } catch {
-    // It will not be remembered next time; nothing else changes.
-  }
+  if (!was) tracking.stop();
   coach.dismiss();
-  choose('guitar');
-  follow(new SoloGuide(steps));
-  closeSheet();
-});
-$('again').addEventListener('click', () => guide && follow(new SoloGuide(guide.steps)));
-$('stop-guide').addEventListener('click', () => follow(null));
-
-function follow(next: SoloGuide | null): void {
-  guide = next;
-  $('guide').hidden = !guide;
-  showTarget();
+  setStatus('Hands are resting', '');
+  setText($('panel-title'), PANEL_TITLES[next]);
+  const { body, refresh } = buildPanel(next, director, panelActions);
+  $('panel-body').replaceChildren(...body);
+  $('panel').scrollTop = 0;
+  refreshPanel = refresh;
 }
 
-function guideAlong(frame: TrackingFrame): void {
-  if (!guide) return;
-  let moved = false;
-  for (const e of frame.events) if ('step' in e && guide.hear(e.step, reach)) moved = true;
-  if (moved) showTarget();
-  else showProgress(frame);
-  // Advice such as "Muted" matters more than the next note.
-  $('guide').style.visibility = coach.speaking ? 'hidden' : 'visible';
+for (const b of document.querySelectorAll<HTMLElement>('[data-panel]')) {
+  b.addEventListener('click', () => openPanel(panel === b.dataset.panel ? null : (b.dataset.panel as PanelName)));
+}
+$('panel-done').addEventListener('click', () => openPanel(null));
+
+function listenTo(patch: string): void {
+  const p = patchOf(patch);
+  audio.send({ type: 'preview', patch, effects: p.effects, notes: PHRASES[p.family] });
 }
 
-function showTarget(): void {
-  const target = guide?.target ?? null;
-  stage?.setTarget(target === null ? null : reach(target));
-  labels.forEach((el, step) => el.toggleAttribute('data-target', step === target));
-  if (!guide) return;
-  const upcoming = $('upcoming');
-  upcoming.replaceChildren();
-  let previous = guide.steps[guide.position - 1];
-  for (const step of guide.steps.slice(guide.position, guide.position + 6)) {
-    const el = document.createElement('span');
-    const way = previous === undefined ? '' : step > previous ? '↑' : step < previous ? '↓' : '•';
-    el.textContent = way + noteName(LADDER[step]);
-    upcoming.append(el);
-    previous = step;
+solo.onOpen = () => tracking.stop();
+solo.onClose = () => {
+  if (screen === 'studio') tracking.start(camera.video);
+};
+solo.onTarget = () => {
+  stage?.setTarget(solo.target);
+  document.body.toggleAttribute('data-solo', solo.following);
+};
+coach.onTeaching = (on) => document.body.toggleAttribute('data-teaching', on);
+
+/* ---------- Keeping things ---------- */
+
+const defaultName = (setup: Setup) => {
+  const at = new Date();
+  const mood = setup.mood && setup.mood[0].toUpperCase() + setup.mood.slice(1);
+  return `${mood ?? patchOf(setup.patch).name}, ${at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+};
+
+async function keep(name: string, take: Session['take']): Promise<boolean> {
+  const { setup, loops, mix } = director;
+  try {
+    await sessions.save({ id: newId(), name: name.trim() || defaultName(setup), savedAt: Date.now(), setup, loops, mix, take });
+    savedLoops = loops;
+    toast('Saved in Sessions');
+    return true;
+  } catch (e) {
+    console.error(e);
+    toast('It could not be saved. The phone may be full');
+    return false;
   }
-  showProgress(null);
 }
 
-function showProgress(frame: TrackingFrame | null): void {
-  if (!guide) return;
-  const { target, position, steps } = guide;
-  let text = `${position} of ${steps.length}`;
-  if (target === null) text = 'You played the whole solo';
-  else if (style === 'fingers' && frame?.hands.length && !inReach(reach(target), frame)) {
-    text = reach(target) < HAND_KEYS ? 'Move to the left half' : 'Move to the right half';
-  } else if (position === 0) text = style === 'pinch' ? 'Pinch on the glowing line' : 'Bend the glowing finger';
-  if ($('progress').textContent !== text) $('progress').textContent = text;
+/** The loops as they were last saved, to know if there is anything to lose. */
+let savedLoops: Layer[] | null = null;
+let tapeStarted = 0;
+
+function startTape(): void {
+  audio.startTape();
+  tapeStarted = performance.now();
+  $('tape').hidden = false;
+  showTape();
 }
 
-const inReach = (step: number, frame: TrackingFrame) =>
-  frame.hands.some((h) => h.fingers?.some((f) => f.step === step));
+function showTape(): void {
+  if (!tapeStarted) return;
+  const s = Math.floor((performance.now() - tapeStarted) / 1000);
+  setText($('tape'), `Stop ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+}
+
+async function endTape(): Promise<void> {
+  if (!tapeStarted) return;
+  const seconds = (performance.now() - tapeStarted) / 1000;
+  tapeStarted = 0;
+  $('tape').hidden = true;
+  const sound = await audio.stopTape();
+  if (sound?.size) await keep('', { audio: sound, seconds });
+}
+$('tape').setAttribute('aria-label', 'Stop recording the performance and save it');
+$('tape').addEventListener('click', () => void endTape());
+
+/* ---------- Pages outside the studio ---------- */
+
+let page: Page | null = null;
+
+function openPage(next: Page): void {
+  page?.close?.();
+  page = next;
+  setText($('page-title'), next.title);
+  $('page-body').replaceChildren(...next.body);
+  $('page').scrollTop = 0;
+  go('page');
+}
+
+function closePage(): void {
+  page?.close?.();
+  page = null;
+  $('page-body').replaceChildren();
+}
+
+$('page-back').addEventListener('click', () => goHome());
+
+$('open-library').addEventListener('click', () => {
+  openPage(libraryPage(() => director.setup.patch, {
+    listen: (patch) => {
+      director.setPatch(patch);
+      void audio.start().then(() => screen === 'page' && listenTo(patch));
+    },
+    perform: (patch) => {
+      if (patch !== director.setup.patch) director.setPatch(patch);
+      void perform();
+    },
+  }));
+});
+
+$('open-learn').addEventListener('click', () => {
+  openPage(gesturesPage((gesture) => {
+    const { way } = PRACTICE[gesture.id];
+    if (way === 'easy' || way === 'chord' || way === 'lead') {
+      if (!director.isGuitar) director.setPatch('guitar');
+      director.change({ guitarMode: way });
+    } else {
+      if (director.guitarMode) director.setPatch('lead');
+      director.setHands({ style: way === 'fingers' ? 'fingers' : 'pinch', hands: way === 'split' ? 'split' : 'both' });
+    }
+    practice = gesture;
+    void perform();
+  }));
+});
+
+/** Plays what a session holds, without the camera. */
+const player = new Audio();
+let stopSession: (() => void) | null = null;
+
+function playSession(session: Session | null, ended: () => void): void {
+  stopSession?.();
+  stopSession = null;
+  if (!session) return;
+  if (session.take) {
+    const url = URL.createObjectURL(session.take.audio);
+    player.src = url;
+    player.onended = ended;
+    void player.play().catch(ended);
+    stopSession = () => {
+      player.pause();
+      player.onended = null;
+      URL.revokeObjectURL(url);
+    };
+    return;
+  }
+  // Loops are played by the band itself. What was in the studio comes back after.
+  const { setup, loops, mix } = director;
+  let stopped = false;
+  void audio.start().then(() => {
+    if (stopped) return;
+    director.open(session.setup, session.loops, session.mix);
+    director.play(true);
+  });
+  stopSession = () => {
+    stopped = true;
+    director.play(false);
+    director.open(setup, loops, mix);
+    void audio.pause();
+  };
+}
+
+$('open-sessions').addEventListener('click', async () => {
+  let list: Session[] = [];
+  try {
+    list = await sessions.all();
+  } catch (e) {
+    console.error(e);
+  }
+  openPage(sessionsPage(list, {
+    play: playSession,
+    open: async (session) => {
+      playSession(null, () => {});
+      // Never lose loops that are only in the studio.
+      const unsaved = director.loops.length > 0 && director.loops !== savedLoops;
+      if (unsaved && !(await keep('Before opening ' + session.name, null))) return;
+      director.open(session.setup, session.loops, session.mix);
+      savedLoops = session.loops;
+      void perform();
+    },
+    rename: (session, name) => void sessions.save(Object.assign(session, { name })).catch(console.error),
+    remove: (session) => void sessions.remove(session.id).catch(console.error),
+    perform,
+  }));
+});
 
 /* ---------- While performing ---------- */
 
@@ -374,15 +551,22 @@ let trackingFps = 0;
 let countedAt = performance.now();
 let latency = 0;
 let inference = 0;
+let audioLoad = 0;
 
-tracking.onFrame = (frame) => {
+tracking.onFrame = (frame: TrackingFrame) => {
   if (screen !== 'studio') return;
   stage!.show(frame);
   coach.update(frame);
-  guideAlong(frame);
-  showNotes(frame);
+  solo.update(frame, coach.speaking);
+  overlays!.show(frame, solo.target);
+  for (const e of frame.events) if (e.type === 'swipe') toast(director.stepEffect(e.direction));
+  if (frame.learned) {
+    calibration = frame.learned;
+    save('calibration', calibration);
+  }
   if (!audio.running) setStatus('Tap to turn the sound back on', 'muted');
   else if (frame.instrument === 'muted') setStatus('Muted', 'muted');
+  else if (frame.volume !== null) setStatus(`Volume ${Math.round(frame.volume * 100)}%`, 'good');
   else if (frame.hands.length) setStatus(frame.hands.length > 1 ? 'Two hands' : 'One hand', 'good');
   else setStatus('Looking for your hands', '');
 
@@ -391,26 +575,15 @@ tracking.onFrame = (frame) => {
   inference += (frame.inferenceMs - inference) * 0.1;
 };
 
-function showNotes(frame: TrackingFrame): void {
-  labels.forEach((el, step) => {
-    const hand = frame.hands.find((h) => h.step === step && h.sounding) ?? frame.hands.find((h) => h.step === step);
-    const next = hand ? (hand.sounding ? 'on' : 'near') : '';
-    if (el.className !== next) el.className = next;
-  });
-}
-
-let statusText = '';
 function setStatus(text: string, tone: string): void {
-  if (text === statusText) return;
-  statusText = text;
-  status.querySelector('span')!.textContent = text;
-  status.dataset.tone = tone;
+  setText($('status').querySelector('span')!, text);
+  $('status').dataset.tone = tone;
 }
 
-status.addEventListener('click', () => {
+$('status').addEventListener('click', () => {
   if (!audio.running) return;
   readout.hidden = !readout.hidden;
-  status.setAttribute('aria-expanded', String(!readout.hidden));
+  $('status').setAttribute('aria-expanded', String(!readout.hidden));
 });
 
 // A phone call or alarm can stop the audio. Any tap brings it back.
@@ -423,12 +596,14 @@ setInterval(() => {
   trackingFps = (frames * 1000) / (now - countedAt);
   frames = 0;
   countedAt = now;
+  showTape();
   if (screen !== 'studio' || readout.hidden) return;
   readout.textContent = [
     `Tracking  ${trackingFps.toFixed(0)} fps (${tracking.host})`,
     `Model     ${inference.toFixed(0)} ms`,
     `Camera to gesture  ${latency.toFixed(0)} ms`,
     `Audio output       ${audio.outputLatencyMs.toFixed(0)} ms`,
+    `Audio load         ${Math.round(audioLoad * 100)}%`,
     `Drawing   ${stage!.fps.toFixed(0)} fps`,
   ].join('\n');
 }, 1000);
@@ -440,8 +615,9 @@ if (stage) {
   const loop = (now: number) => {
     requestAnimationFrame(loop);
     if (document.hidden) return;
-    stage!.draw(now, screen === 'studio' && audio.readWave(wave) ? wave : null);
-    placeKeys();
+    stage!.draw(now, screen !== 'home' && audio.readWave(wave) ? wave : null);
+    if (screen === 'studio') overlays!.place(solo.target);
+    page?.draw?.(now);
   };
   requestAnimationFrame(loop);
 
@@ -450,11 +626,15 @@ if (stage) {
     tracking.setViewport({ aspect: stage!.aspect });
   }).observe($('stage'));
 
+  // The playing style had a store of its own before there were other choices.
+  let old: Partial<Hands> = {};
   try {
-    if (localStorage.getItem(STYLE_STORE) === 'fingers') playWith('fingers');
+    if (localStorage.getItem('visual-synth.style') === 'fingers') old = { style: 'fingers' };
   } catch {
     // Storage is off; start with pinching.
   }
+  director.loops = load<Layer[]>('loops', []);
+  director.setHands(load<Partial<Hands>>('hands', old));
 
   // Load the model while the home screen is up, so that starting feels instant.
   tracking.load().catch((e) => console.warn('Will retry when the user starts', e));

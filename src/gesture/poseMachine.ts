@@ -27,6 +27,9 @@ export const LIMITS = {
   openFingersExit: 0.74,
 } as const;
 
+/** How much further apart fingers must be to end a pinch than to start one. */
+export const PINCH_GAP = LIMITS.pinchExit - LIMITS.pinchEnter;
+
 /** How long a pose must hold before we believe it, in milliseconds. */
 export const DWELL = {
   pinchIn: 25,
@@ -38,13 +41,13 @@ export const DWELL = {
   retrigger: 70,
 } as const;
 
-export function classify(s: HandShape, current: Pose): Pose {
+export function classify(s: HandShape, current: Pose, pinchEnter: number = LIMITS.pinchEnter): Pose {
   const pinching = current === 'pinch';
   const isPinch = pinching
-    ? s.pinchFlat < LIMITS.pinchExit &&
+    ? s.pinchFlat < pinchEnter + PINCH_GAP &&
       s.pinch < LIMITS.pinchDepthExit &&
       s.indexReach > LIMITS.pinchReachExit
-    : s.pinchFlat < LIMITS.pinchEnter &&
+    : s.pinchFlat < pinchEnter &&
       s.pinch < LIMITS.pinchDepthEnter &&
       s.indexReach > LIMITS.pinchReachEnter;
   if (isPinch) return 'pinch';
@@ -73,13 +76,15 @@ export function classify(s: HandShape, current: Pose): Pose {
 /** Debounced hand pose. Exactly one pose is active at a time. */
 export class PoseMachine {
   pose: Pose = 'none';
+  /** Set for each player by calibration. */
+  pinchEnter: number = LIMITS.pinchEnter;
   private candidate: Pose = 'none';
   private since = 0;
   private pinchEndedAt = -Infinity;
 
   /** Returns the pose that was just left when it changes, otherwise null. */
   update(shape: HandShape, t: number): Pose | null {
-    const seen = classify(shape, this.pose);
+    const seen = classify(shape, this.pose, this.pinchEnter);
     if (seen === this.pose) {
       this.candidate = seen;
       return null;

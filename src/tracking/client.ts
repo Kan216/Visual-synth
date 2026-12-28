@@ -1,4 +1,4 @@
-import type { PlayStyle, TrackerRequest, TrackerResponse, TrackingFrame, Viewport } from '../core/types';
+import type { Calibration, PlayConfig, TrackerRequest, TrackerResponse, TrackingFrame, Viewport } from '../core/types';
 import { Pipeline } from './pipeline';
 
 /**
@@ -43,8 +43,12 @@ export class TrackingClient {
     this.post({ type: 'viewport', viewport });
   }
 
-  setStyle(style: PlayStyle): void {
-    this.post({ type: 'style', style });
+  setPlay(config: PlayConfig): void {
+    this.post({ type: 'play', config });
+  }
+
+  calibrate(calibration: Calibration | null): void {
+    this.post({ type: 'calibrate', calibration });
   }
 
   start(video: HTMLVideoElement): void {

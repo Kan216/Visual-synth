@@ -1,36 +1,37 @@
 # Visual Synth
 
-Make music with your hands. The phone's front camera follows your hands, and pinching the air plays a synthesizer.
-
-This is **Phase 1**, the core instrument: camera, hand tracking, gestures, a real synth and visuals that react to both.
-What comes next is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#roadmap).
+Make music with your hands. The phone's front camera follows your hands, and the air becomes an instrument: nine of
+them, with a beat, loops, effects and an air guitar.
 
 | Gesture | What it does |
 | --- | --- |
 | Open palm | Wakes the instrument, or un-mutes it |
 | Pinch thumb and index finger | Plays a note for as long as you hold it |
-| Hand up and down | Higher and lower notes, always in tune |
-| Hand left and right | Darker and brighter sound |
+| Hand up and down | Higher and lower notes, always in key |
+| Distance between your hands | Volume |
+| Sweep an open hand sideways | Next effect |
 | Fist | Silence, until you open your palm |
 
-Each hand plays its own note. Details and tuning are in [docs/GESTURES.md](docs/GESTURES.md).
+The app teaches these the first time, by watching you do them. **Gestures** on the home screen shows all of them and
+lets you practise one. How they are recognised is in [docs/GESTURES.md](docs/GESTURES.md).
 
-## Two ways to play
+## What is in it
 
-- **Pinch:** touch thumb and finger together. Height picks the note, and moving while pinched slides.
-- **Fingers:** every finger is a key. Bend one to play its note, several for a chord. The left and right halves of the
-  screen are two octaves, so both hands together reach ten notes.
-
-Tap **Pinch / Fingers** to change. Details are in [docs/GESTURES.md](docs/GESTURES.md).
-
-## Play a solo
-
-Tap **Solo**, then paste a guitar tab (six lines, standard tuning) or type note names such as `A4 C5 D5`. The app moves
-it to fit the notes on the ladder, tells you if any note had to be approximated, and switches to the electric guitar.
-Then it lights one note at a time and waits for you to pinch or slide to it. Tabs do not carry rhythm, so the timing is
-yours. No songs are included; use tabs you have the right to use.
-
-The **Synth / Guitar** button changes instrument at any time.
+- **Nine instruments:** synth lead, electric piano, ambient pad, bass, drum machine, pluck, bell, atmospheric FX and
+  electric guitar, each with three or more presets. All are synthesized live; there are no samples.
+- **Ways to play:** pinch, or *finger keys*, where every finger is a key. With two hands, both can play, or one can
+  choose the note while the other plays it.
+- **Electric guitar:** *Easy* picks the chords while you strum. *Chords* puts nine chords on a neck in the air. *Lead*
+  picks single strings, with hammer-ons, slides and bends. Eight tones.
+- **Easy mode** (on at first): every note fits the key and lands on the beat. Eight moods set key, scale, tempo, sound,
+  beat and chords in one tap.
+- **A band:** drum, bass and chord patterns from 60 to 160 BPM that follow your key and chords.
+- **Loops:** record 1, 2, 4 or 8 bars, up to six on top of each other. Undo, mute, mix, delete or clear them.
+- **Effects:** reverb, delay, distortion, overdrive, chorus, phaser, filter and wah, plus an amp and cabinet for guitar.
+- **Sessions:** save a piece to open later, or record the sound of a performance. Play, rename or delete them.
+- **Solo guide:** under **Music**, paste a guitar tab or note names such as `A4 C5 D5`. The app fits them to the notes
+  you can reach, says if any had to be approximated, and waits for you to play each one. Tabs carry no rhythm, so the
+  timing is yours. No songs are included; use tabs you have the right to use.
 
 ## Run it
 
@@ -60,21 +61,26 @@ npx cap run android           # needs Android Studio and a connected phone
 npx cap open ios              # needs a Mac with Xcode; choose your team, then Run
 ```
 
+**iPhone:** every push also builds the app and starts it on a simulated iPhone, but Apple only allows installing on a
+real one with your own developer team, through the last command above.
+
 ## Check it
 
 ```sh
-npm test                                              # gestures on real hand data, and the synth
-python3 tests/e2e/make_clip.py tests/e2e/output       # once: builds a camera clip of real hands
+npm test                                              # gestures on real hand data, music, sound and loops
+python3 tests/e2e/make_clip.py tests/e2e/output       # once: builds camera clips of real hands
 npm run build && npm run test:e2e                     # the whole app in Chromium
+npm run test:e2e guitar studio                        # or only some scenarios
 ```
 
 The end-to-end test needs Playwright with Chromium, Python with Pillow, and ffmpeg. It plays photographs of real hands
 into the browser as if they were the camera, then checks which gestures were recognised and what came out of the audio
 output.
 
-While performing, tap the status pill at the top left to see tracking speed and delay on your phone.
+While performing, tap the status pill at the top left to see tracking speed, delay and audio load on your phone.
 
 ## Privacy
 
-The camera is used only to find your hands. Frames are processed on the phone and discarded. The app has no server,
-never records video, does not use the microphone, and releases the camera when you leave it.
+The camera is used only to find your hands. Frames are processed on the phone and discarded: video is never recorded or
+uploaded. The app has no server and does not use the microphone. Recording a performance asks first, saves only the
+sound the app itself makes, and keeps it on the phone. The camera is released when you leave the studio.

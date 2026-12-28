@@ -29,7 +29,8 @@ void main() {
 export const BACKDROP = `
 in vec2 uv; out vec4 color;
 uniform sampler2D video, trail;
-uniform float time, aspect, videoAspect, presence, level, muted, ladder, top, bottom;
+uniform float time, aspect, videoAspect, presence, level, muted, ladder, top, bottom, beat;
+uniform vec3 room[3];             // the light in the room, from the instrument's colours
 uniform vec4 pulses[${PULSES}];   // x, y, age, strength
 uniform vec3 tints[${PULSES}];
 uniform vec4 lanes[3];            // step, glow, tip x, 1 to light the whole width
@@ -63,11 +64,13 @@ void main() {
   // Slow light in the room, always there, rising with the music.
   float a = sin(q.x * 3.1 + time * .21 + sin(q.y * 2.3 - time * .13) * 1.6);
   float b = sin(q.y * 3.7 - time * .17 + sin(q.x * 2.9 + time * .11) * 1.9);
-  vec3 blue = vec3(.05, .16, .62), violet = vec3(.32, .07, .62), magenta = vec3(.62, .04, .42);
-  vec3 room = blue * smoothstep(-.2, 1.2, a) * .34 + violet * smoothstep(-.1, 1.3, b) * .3
-            + magenta * smoothstep(.55, 1.6, a * b + uv.y * .7) * .3;
-  room *= .5 + level * 1.5;
-  vec3 c = vec3(.012, .013, .035) + room * mix(1., .42, presence);
+  vec3 air = room[0] * smoothstep(-.2, 1.2, a) * .34 + room[1] * smoothstep(-.1, 1.3, b) * .3
+           + room[2] * smoothstep(.55, 1.6, a * b + uv.y * .7) * .3;
+  air *= .5 + level * 1.5 + beat * .9;
+  // The beat rises from below, where it cannot cover the hands.
+  float floorLight = exp(-(1. - uv.y) * (7. - beat * 3.));
+  air += mix(room[0], room[1], uv.x) * floorLight * beat * .55;
+  vec3 c = vec3(.012, .013, .035) + air * mix(1., .42 + beat * .3, presence);
 
   if (presence > 0.) {
     vec3 cam = camera(uv - push / vec2(aspect, 1.));
