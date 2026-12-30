@@ -1,5 +1,6 @@
 import type { Family } from '../audio/patches';
 import type { GuitarView, HandView, Range, StageEvent, StringView, TrackingFrame } from '../core/types';
+import { keyBox, Sheet, type Quad } from '../gesture/paper';
 import { fretX, NECK, padAt, side, stringY, STRINGS } from '../gesture/neck';
 import { FULL_RANGE, stepY } from '../music/scale';
 import { program, stream, target, texture } from './gl';
@@ -83,6 +84,10 @@ export class Stage {
   private target: number | null = null;
   /** Fingers are keys, or strings hang in the air, so the ladder of lines is put away. */
   noLadder = false;
+  private paper: { quad: Quad; count: number; rows: number } | null = null;
+  private readonly keyGlow: number[] = [];
+  /** Keys on the paper that are down now. */
+  readonly paperDown = new Set<number>();
   private threads = new Map<number, Thread>();
   private airborne = false;
   /** Chords shown on the guitar's neck, or null when no guitar is worn. */
@@ -162,6 +167,12 @@ export class Stage {
     if (!neck) this.guitar = null;
   }
 
+  /** Lays keys on a sheet of paper, or takes them off. */
+  setPaper(paper: Stage['paper']): void {
+    this.paper = paper;
+    if (!paper) this.paperDown.clear();
+  }
+
   /** Called on every beat of the clock. */
   beat(strong: boolean): void {
     this.pulseOfBeat = Math.max(this.pulseOfBeat, (strong ? 1 : 0.55) * (this.calm ? 0.35 : 1));
@@ -234,6 +245,8 @@ export class Stage {
     }
     for (const [id, a] of this.actors) if (!seen.has(id)) a.hand = { ...a.hand, visible: false, sounding: false };
     for (const [id, a] of this.actors) if (!seen.has(id) && a.presence < 0.02) this.actors.delete(id);
+    this.paperDown.clear();
+    if (this.paper) for (const hand of frame.hands) for (const f of hand.fingers ?? []) if (f.down) this.paperDown.add(f.step);
     for (const e of frame.events) this.react(e);
   }
 
@@ -374,6 +387,7 @@ export class Stage {
     p.dots.clear();
     this.drawWave(wave, time, aspect);
     if (this.neckShown > 0.01) this.drawNeck(time, aspect);
+    this.drawPaper(dt, time, aspect);
     this.drawThreads(time, aspect);
     if (this.volume !== null) this.drawDistance(this.volume, time, aspect);
     for (const a of this.actors.values()) this.drawHand(a, wave, aspect);
@@ -415,6 +429,32 @@ export class Stage {
     });
     for (const u of this.pulses) u.age += dt;
     this.pulses = this.pulses.filter((u) => u.age < 2);
+  }
+
+  /** Keys of light, lying on the sheet as the camera sees it. */
+  private drawPaper(dt: number, time: number, aspect: number): void {
+    const { paper } = this;
+    if (!paper || !this.video) return;
+    const { count, rows } = paper;
+    const sheet = new Sheet(paper.quad, aspect);
+    const line = (u0: number, v0: number, u1: number, v1: number, w: number, c: RGB, a: number) =>
+      this.segment(...sheet.toStage(u0, v0), ...sheet.toStage(u1, v1), w, c, a, aspect);
+    for (let step = 0; step < count; step++) {
+      const [left, right, far, near] = keyBox(step, count, rows);
+      const down = this.paperDown.has(step);
+      const wanted = step === this.target ? 0.45 + 0.25 * Math.sin(time * 6) : 0;
+      const glow = this.keyGlow[step] ?? 0;
+      this.keyGlow[step] = glow + ((down ? 1 : 0) - glow) * (1 - Math.exp(-dt * (down ? 40 : 7)));
+      const c = this.colour(step);
+      const shine = 0.06 + wanted + this.keyGlow[step] * 0.75;
+      const spots = [[left, far], [right, far], [right, near], [left, near]].map(([u, v]) => sheet.toStage(u, v));
+      for (const i of [0, 1, 2, 0, 2, 3]) this.parts.lines.push(spots[i][0], spots[i][1], 0, ...c, shine * 0.55);
+      const edge = 0.35 + wanted + this.keyGlow[step] * 0.6;
+      line(left, far, left, near, 0.003, c, edge);
+      line(right, far, right, near, 0.003, c, edge);
+      line(left, near, right, near, 0.004, c, edge);
+      line(left, far, right, far, 0.003, c, edge);
+    }
   }
 
   private advanceThreads(dt: number): void {
@@ -529,7 +569,7 @@ export class Stage {
     const { orb, empty } = this.parts;
     const pose = a.hand.pose;
     // Fingers that are keys must stay easy to see.
-    const lit = a.hand.fingers || this.neck || this.airborne ? 0.25 : pose === 'open' ? 0.85 : pose === 'pinch' ? 0.6 : pose === 'fist' ? 0 : 0.4;
+    const lit = this.paper ? 0 : a.hand.fingers || this.neck || this.airborne ? 0.25 : pose === 'open' ? 0.85 : pose === 'pinch' ? 0.6 : pose === 'fist' ? 0 : 0.4;
     const power = a.presence * lit * (1 - this.muted * 0.85);
     if (power < 0.01) return;
     let x = 0, y = 0;
@@ -582,6 +622,7 @@ export class Stage {
   private drawKeys(a: Actor, wave: Float32Array | null, dim: number, aspect: number): void {
     a.hand.fingers!.forEach((f, i) => {
       const [x, y] = tipOf(a, i);
+      if (this.paper) return this.parts.dots.push(x, y, a.hand.size * (f.down ? 0.3 : 0.16), ...this.colour(f.step), dim * (f.step < 0 ? 0.35 : 1));
       const c = this.colour(f.step);
       const wanted = f.step === this.target;
       const beat = wanted ? 0.5 + 0.5 * Math.sin(this.then / 160) : 0;

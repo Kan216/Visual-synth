@@ -6,6 +6,7 @@ import { patchOf } from '../audio/patches';
 import type { Calibration, Layer, StageEvent, StringSpot, TrackingFrame } from '../core/types';
 import type { Setup } from '../music/setup';
 import { Stage } from '../render/stage';
+import { lookForPaper } from '../tracking/findPaper';
 import { Camera, CameraError, type CameraProblem } from '../tracking/camera';
 import { TrackingClient } from '../tracking/client';
 import { Coach, PRACTICE, type Way } from '../ui/coach';
@@ -14,6 +15,7 @@ import { $, setText } from '../ui/dom';
 import { Overlays } from '../ui/overlays';
 import { gesturesPage, libraryPage, sessionsPage, type Page } from '../ui/pages';
 import { buildPanel, PANEL_TITLES, type PanelActions, type PanelName } from '../ui/panels';
+import { PaperView } from '../ui/paperView';
 import { PHRASES } from '../ui/phrases';
 import { SoloPlayer } from '../ui/soloGuide';
 import { Director, type Hands } from './director';
@@ -42,16 +44,26 @@ const startButton = $<HTMLButtonElement>('start');
 const retryButton = $<HTMLButtonElement>('retry');
 const readout = $('readout');
 
+/** Hands are in the picture now. */
+let handsSeen = false;
+/** Bumped to call off a search for paper. */
+let searches = 0;
+
 type Screen = 'home' | 'studio' | 'notice' | 'page';
 let screen: Screen = 'home';
 /** Bumped whenever a start is abandoned, so a slow one cannot finish late. */
 let attempt = 0;
 let stage: Stage | null = null;
 let overlays: Overlays | null = null;
+let paper: PaperView | null = null;
 
 try {
   stage = new Stage($<HTMLCanvasElement>('stage'));
   overlays = new Overlays(director, stage);
+  paper = new PaperView(director, stage, {
+    find: () => toast(handsSeen ? 'Take your hands off the paper first' : findPaper() ? 'The keys are on your paper' : 'No sheet found. Drag the corners onto it'),
+    dragged: () => searches++,
+  });
 } catch (e) {
   console.error(e);
   notice('This phone cannot run Visual Synth', 'It needs a newer browser with WebGL 2.', '', null);
@@ -145,6 +157,7 @@ async function perform(): Promise<void> {
     else if (solo.following) coach.dismiss();
     else coach.begin();
     practice = null;
+    void searchForPaper();
     keepAwake(true);
   } catch (e) {
     if (mine !== attempt) return;
@@ -253,9 +266,10 @@ director.onChange = () => {
 function show(): void {
   const { setup, plan, hands, playing } = director;
   stage?.setInstrument(plan.ladder.length, patchOf(setup.patch).family);
-  if (stage) stage.noLadder = director.style === 'fingers' || director.style === 'strings';
+  if (stage) stage.noLadder = director.style !== null && director.style !== 'pinch';
   document.body.dataset.style = director.style ?? 'guitar';
   overlays?.rebuild();
+  paper?.rebuild();
   coach.setWay(wayNow(), hands.swapped);
 
   const play = $('play');
@@ -311,6 +325,7 @@ audio.onReport = (report) => {
 
 let panel: PanelName | null = null;
 let refreshPanel: (() => void) | null = null;
+let styleBefore = director.style;
 
 const panelActions: PanelActions = {
   solo: () => {
@@ -356,12 +371,16 @@ function openPanel(next: PanelName | null): void {
     if (screen === 'studio' && !solo.sheetOpen) tracking.start(camera.video);
     if (screen === 'studio' && was) {
       setStatus('Looking for your hands', '');
+      if (director.style === 'paper' && styleBefore !== 'paper') void searchForPaper();
       // A new way of playing introduces itself the first time.
       if (!solo.following) coach.begin();
     }
     return;
   }
-  if (!was) tracking.stop();
+  if (!was) {
+    tracking.stop();
+    styleBefore = director.style;
+  }
   coach.dismiss();
   setStatus('Hands are resting', '');
   setText($('panel-title'), PANEL_TITLES[next]);
@@ -390,6 +409,25 @@ solo.onTarget = () => {
   document.body.toggleAttribute('data-solo', solo.following);
 };
 coach.onTeaching = (on) => document.body.toggleAttribute('data-teaching', on);
+
+/* ---------- Paper ---------- */
+
+/** Lays the keys on a sheet of paper, if there is one to see. */
+function findPaper(): boolean {
+  const quad = lookForPaper(camera.video, stage!.aspect);
+  if (quad) director.setHands({ paper: quad });
+  return !!quad;
+}
+
+/** Looks by itself for a while, since the phone never stands in the same place twice. */
+async function searchForPaper(): Promise<void> {
+  const mine = ++searches;
+  for (let i = 0; i < 60 && screen === 'studio' && director.style === 'paper' && mine === searches; i++) {
+    // A hand on the sheet would be taken for a part of it.
+    if (i && !handsSeen && findPaper()) return toast('The keys are on your paper');
+    await new Promise((ok) => setTimeout(ok, 500));
+  }
+}
 
 /* ---------- Keeping things ---------- */
 
@@ -483,7 +521,7 @@ $('open-learn').addEventListener('click', () => {
       director.change({ guitarMode: way });
     } else {
       if (director.guitarMode) director.setPatch('lead');
-      director.setHands({ style: way === 'fingers' || way === 'strings' ? way : 'pinch', hands: way === 'split' ? 'split' : 'both' });
+      director.setHands({ style: way === 'fingers' || way === 'strings' || way === 'paper' ? way : 'pinch', hands: way === 'split' ? 'split' : 'both' });
     }
     practice = gesture;
     void perform();
@@ -570,7 +608,7 @@ const log: string[] = [];
 function note(e: StageEvent, frame: TrackingFrame): void {
   const name = 'step' in e ? (frame.strings ? director.stringName(e.step) : (director.plan.labels[e.step] ?? '')) : '';
   const text: Partial<Record<StageEvent['type'], string>> = {
-    noteOn: `pinch or press > play ${name}`,
+    noteOn: director.style === 'paper' ? `tap > play ${name}` : `pinch or press > play ${name}`,
     pluck: `flick > play ${name}`,
     string: `let go > string is ${name}`,
     stringGone: 'ends together > string gone',
@@ -589,6 +627,7 @@ function note(e: StageEvent, frame: TrackingFrame): void {
 tracking.onFrame = (frame: TrackingFrame) => {
   if (screen !== 'studio') return;
   stage!.show(frame);
+  handsSeen = frame.hands.length > 0;
   coach.update(frame);
   solo.update(frame, coach.speaking);
   overlays!.show(frame, solo.target);
@@ -658,7 +697,10 @@ if (stage) {
     requestAnimationFrame(loop);
     if (document.hidden) return;
     stage!.draw(now, screen !== 'home' && audio.readWave(wave) ? wave : null);
-    if (screen === 'studio') overlays!.place(solo.target);
+    if (screen === 'studio') {
+      overlays!.place(solo.target);
+      paper!.place(solo.target);
+    }
     page?.draw?.(now);
   };
   requestAnimationFrame(loop);

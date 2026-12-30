@@ -15,11 +15,11 @@ const out = join(root, 'tests/e2e/output');
 const clip = join(out, 'camera.mjpeg');
 const film = (name) => join(out, `${name}.mjpeg`);
 const keysClip = film('keys');
-if (!['camera', 'keys', 'moves', 'guitar', 'strings'].every((n) => existsSync(film(n)))) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
+if (!['camera', 'keys', 'moves', 'guitar', 'strings', 'paper'].every((n) => existsSync(film(n)))) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
 const timeline = JSON.parse(readFileSync(join(out, 'timeline.json'), 'utf8'));
 const length = timeline.at(-1).end;
 
-const PORT = 4179;
+const PORT = Number(process.env.PORT ?? 4179);
 const server = spawn('npx', ['vite', 'preview', '--port', String(PORT), '--strictPort'], { cwd: root, detached: true });
 const stopServer = () => {
   try {
@@ -54,7 +54,7 @@ const check = (name, ok, detail = '') => {
 
 /** Listens in from outside: tracking results in __frames, and __heard when there is sound. */
 const spy = (taught) => {
-  if (taught) for (const way of ['', '.fingers', '.strings', '.split', '.easy', '.chord', '.lead']) localStorage.setItem('visual-synth.coached' + way, '1');
+  if (taught) for (const way of ['', '.fingers', '.strings', '.paper', '.split', '.easy', '.chord', '.lead']) localStorage.setItem('visual-synth.coached' + way, '1');
   window.__frames = [];
   const Real = window.Worker;
   window.Worker = class extends Real {
@@ -551,7 +551,7 @@ async function pages() {
   await t.page.tap('#page-back');
   await t.page.waitForTimeout(400);
   await t.page.tap('#open-learn');
-  check('every gesture is shown', (await t.page.locator('.gestures article').count()) === 12);
+  check('every gesture is shown', (await t.page.locator('.gestures article').count()) === 13);
   await t.press('Practise: Fist');
   await t.page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
   check('practice confirms a gesture made with a real hand', await t.until(() => /got it/.test(document.querySelector('#coach p').textContent), null, 30000));
@@ -592,7 +592,46 @@ async function strings() {
   await browser.close();
 }
 
-const scenarios = { play, noCamera, fallback, solo, fingers, moves, guitar, strings, studio, pages };
+/** Finds a sheet of paper on a table, and plays it with a real pointing hand. */
+async function paper() {
+  const browser = await launch(true, film('paper'));
+  const t = await openPage(browser, 'paper keys');
+  await t.start();
+  await t.panel('hands');
+  await t.press('Paper keys');
+  await t.page.tap('#panel-done');
+  // Corners as make_clip.py draws them, on a stage that crops and mirrors the picture.
+  const crop = (x) => 0.5 - ((x - 0.5) * 0.75) / (390 / 844);
+  const real = [0.69, 0.56, 0.31, 0.56, 0.21, 0.78, 0.79, 0.78].map((v, i) => (i % 2 ? v : crop(v)));
+  const found = await t.until((real) => {
+    const quad = JSON.parse(localStorage.getItem('visual-synth.hands') ?? '{}').paper;
+    return quad?.every((v, i) => Math.abs(v - real[i]) < 0.03);
+  }, real);
+  check('the sheet of paper is found by itself', found, await t.page.evaluate(() => localStorage.getItem('visual-synth.hands')));
+  await t.page.evaluate(() => (window.__frames = []));
+  check('a tap plays a key', await t.until(() => window.__frames.some((f) => f.events.some((e) => e.type === 'noteOn'))));
+  await t.shot('paper');
+  check('and it is heard', await t.heard());
+  await t.page.evaluate(() => (window.__frames = []));
+  await t.page.waitForTimeout(18000);
+  const steps = await t.page.evaluate(() => window.__frames.flatMap((f) => f.events.filter((e) => e.type === 'noteOn').map((e) => e.step)));
+  // Two rounds of the clip, four taps each: the picture is mirrored, so 0.24 across is key 8 of 11.
+  const wanted = [0.24, 0.6, 0.78, 0.42].map((u) => Math.floor((1 - u) * 11));
+  const right = steps.filter((s) => wanted.some((w) => Math.abs(w - s) <= 0)).length;
+  check('the keys that were tapped are the ones that play', right >= 6 && steps.length - right <= 2, `${steps.join(' ')}, from ${wanted.join(' ')}`);
+  const corner = t.page.locator('#paper button').first();
+  const from = await corner.boundingBox();
+  await t.page.mouse.move(from.x + 24, from.y + 24);
+  await t.page.mouse.down();
+  await t.page.mouse.move(from.x + 44, from.y + 4, { steps: 4 });
+  await t.page.mouse.up();
+  const to = await corner.boundingBox();
+  check('a corner can be dragged', Math.abs(to.x - from.x - 20) < 2 && Math.abs(to.y - from.y + 20) < 2, `${to.x - from.x}, ${to.y - from.y}`);
+  t.end();
+  await browser.close();
+}
+
+const scenarios = { play, noCamera, fallback, solo, fingers, moves, guitar, strings, paper, studio, pages };
 const wanted = process.argv.slice(2);
 const chosen = Object.keys(scenarios).filter((name) => !wanted.length || wanted.includes(name));
 // `play` measures timing, so it gets the machine to itself. The rest can share.

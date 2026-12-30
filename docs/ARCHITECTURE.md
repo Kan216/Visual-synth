@@ -89,6 +89,10 @@ Settings and loops are kept in local storage, sessions in IndexedDB. Nothing lea
 Air strings are the one thing that begins in the tracking worker, since hands make them. The worker reports them with
 each frame, the director only remembers where they hang, and they are sent back once, when a performance starts.
 
+For paper keys, `src/tracking/findPaper.ts` looks for the sheet on the main thread, in one 160 pixel wide picture at a
+time that is thrown away at once. Its corners are part of the hands settings. The worker turns them into a flat sheet
+(`src/gesture/paper.ts`) and looks for taps on it (`paperTaps.ts`), using landmarks before they are smoothed for drawing.
+
 ## State of things
 
 Every phase of the brief is built. What has been checked, and how:
@@ -106,4 +110,6 @@ Still open, because it needs people and phones in hand:
 - How well swipes, strums, bends and flicks of an air string suit real playing. The clips use still photographs that are moved around, so
   they have no motion blur. The numbers to adjust are at the top of `src/gesture/motion.ts`,
   `guitarHands.ts` and `airStrings.ts`.
+- How well paper keys follow real taps. They were tested in simulation and with a photograph that is moved over a sheet,
+  never with film of someone tapping. The numbers to adjust are at the top of `src/gesture/paperTaps.ts`.
 - Signing and publishing to the Play Store and App Store.

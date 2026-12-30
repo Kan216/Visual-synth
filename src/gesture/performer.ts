@@ -1,5 +1,5 @@
 import type {
-  AudioCommand, Calibration, GuitarView, HandView, InstrumentState, PlayConfig, Pose, Range, StageEvent, StringSpot, StringView,
+  AudioCommand, Calibration, GuitarView, HandView, InstrumentState, PlayConfig, PlayStyle, Pose, Range, StageEvent, StringSpot, StringView,
 } from '../core/types';
 import { StepPicker } from '../music/scale';
 import type { TrackedHand } from '../tracking/handTracker';
@@ -8,6 +8,8 @@ import { Calibrator } from './calibration';
 import { FingerKeys } from './fingerKeys';
 import { GuitarHands } from './guitarHands';
 import { SwipeDetector } from './motion';
+import { FIRST_QUAD, Sheet } from './paper';
+import { PaperTaps } from './paperTaps';
 import { LIMITS, PoseMachine } from './poseMachine';
 
 interface Player {
@@ -21,6 +23,7 @@ interface Player {
   /** How fast the fingers are closing, in palm lengths per second. */
   closing: number;
   keys: FingerKeys;
+  taps: PaperTaps;
   /** The step each finger is holding, or null. Kept even if the hand moves on. */
   holding: (number | null)[];
   /** 0 for the lower octave, 1 for the higher. */
@@ -67,6 +70,7 @@ export interface Performance {
  * In finger style each finger has its own note instead, played by bending it.
  * With split hands, one hand's height chooses the note and the other plays it.
  * With a guitar, see GuitarHands. With strings hung in the air, see AirStrings.
+ * On a sheet of paper, see PaperTaps.
  *
  * Knows nothing about cameras, sound or pixels.
  */
@@ -76,13 +80,15 @@ export class Performer {
   private config: PlayConfig;
   private guitar: GuitarHands | null = null;
   private readonly air = new AirStrings();
+  private sheet: Sheet;
   private readonly calibrator = new Calibrator();
   private volume = 1;
   private depth = 1;
   private aspect = 9 / 19.5;
 
   constructor(ladder: readonly number[]) {
-    this.config = { style: 'pinch', hands: 'both', swapped: false, ladder: [...ladder], harmony: [], ring: 1200, guitar: null };
+    this.config = { style: 'pinch', hands: 'both', swapped: false, ladder: [...ladder], harmony: [], ring: 1200, paper: FIRST_QUAD, rows: 1, guitar: null };
+    this.sheet = new Sheet(FIRST_QUAD, this.aspect);
   }
 
   reset(): AudioCommand[] {
@@ -95,6 +101,7 @@ export class Performer {
   setAspect(aspect: number): void {
     this.aspect = aspect;
     this.air.setAspect(aspect);
+    this.sheet = new Sheet(this.config.paper, aspect);
   }
 
   /** Hangs up strings from an earlier performance. */
@@ -113,6 +120,7 @@ export class Performer {
     for (const p of this.players.values()) {
       p.sounding = false;
       p.holding.fill(null);
+      p.taps = new PaperTaps();
       p.picker = new StepPicker(this.config.ladder.length);
       p.step = Math.min(p.step, this.config.ladder.length - 1);
     }
@@ -122,6 +130,7 @@ export class Performer {
   private freshen(): AudioCommand[] {
     this.guitar = this.config.guitar ? new GuitarHands(this.config, this.config.guitar) : null;
     this.air.tune(this.config.ladder.length, this.config.ring);
+    this.sheet = new Sheet(this.config.paper, this.aspect);
     this.volume = this.depth = 1;
     return [{ type: 'allOff' }, { type: 'chord', midis: null }, { type: 'volume', value: 1 }, { type: 'depth', value: 1 }];
   }
@@ -146,12 +155,15 @@ export class Performer {
       if (!hand.visible) continue;
       player.poses.pinchEnter = this.calibrator.pinchEnter;
       left.set(hand.id, player.poses.update(hand.shape, t));
-      learned = this.calibrator.observe(hand, player.poses, this.players.size > 0 && player.sounding, t) ?? learned;
+      // Hands on a table say nothing about pinching.
+      if (this.config.style !== 'paper') learned = this.calibrator.observe(hand, player.poses, this.players.size > 0 && player.sounding, t) ?? learned;
     }
 
     const guitar = this.guitar ? this.playGuitar(this.guitar, hands, left, t, events, commands) : null;
     const strings = !guitar && this.config.style === 'strings';
+    const paper = !guitar && this.config.style === 'paper';
     if (strings) this.playStrings(hands, left, t, events, commands);
+    else if (paper) for (const hand of hands) this.playPaper(hand, this.playerFor(hand.id), t, events, commands);
     else if (!guitar) {
       const fingers = this.config.style === 'fingers';
       if (fingers) this.assignOctaves(hands);
@@ -177,7 +189,7 @@ export class Performer {
     const volume = guitar ? null : this.listenToDistance(hands, commands);
 
     return {
-      hands: hands.map((h) => view(h, this.playerFor(h.id), !guitar && this.config.style === 'fingers')),
+      hands: hands.map((h) => view(h, this.playerFor(h.id), guitar ? 'pinch' : this.config.style)),
       instrument: this.state, events, volume, range: this.calibrator.range, guitar,
       strings: strings ? this.air.view : null, learned, commands,
     };
@@ -397,6 +409,32 @@ export class Performer {
     }
   }
 
+  /* ---------- Paper ---------- */
+
+  /** A hand on a table often looks like a fist, so nothing here mutes: hands off the paper is silence. */
+  private playPaper(hand: TrackedHand, player: Player, t: number, events: StageEvent[], commands: AudioCommand[]): void {
+    this.state = 'active';
+    if (!hand.visible) return;
+    const [index, ...others] = hand.shape.fingers;
+    const pointing = index - others.reduce((a, b) => a + b, 0) / 3 > 0.16;
+    for (const tap of player.taps.update(hand.raw, this.sheet, this.config.ladder.length, this.config.rows, pointing, t)) {
+      const { finger, step } = tap;
+      const key = fingerKey(hand.id, finger);
+      if (tap.kind === 'up') {
+        if (player.holding[finger] !== null) this.off(key, commands);
+        player.holding[finger] = null;
+        continue;
+      }
+      const velocity = 0.5 + 0.5 * tap.force;
+      player.holding[finger] = player.step = step;
+      if (tap.kind === 'down') this.on(key, step, velocity, 0.5, commands);
+      else this.glide(key, step, commands);
+      const tip = (finger * 4 + 4) * 2;
+      events.push({ type: tap.kind === 'down' ? 'noteOn' : 'noteGlide', x: hand.points[tip], y: hand.points[tip + 1], step, velocity });
+    }
+    player.sounding = player.holding.some((s) => s !== null);
+  }
+
   /* ---------- Guitar ---------- */
 
   private playGuitar(
@@ -443,6 +481,7 @@ export class Performer {
         lastTime: 0,
         closing: 0,
         keys: new FingerKeys(),
+        taps: new PaperTaps(),
         holding: Array(HAND_KEYS).fill(null),
         zone: 0,
         thumbFirst: true,
@@ -464,7 +503,7 @@ const fingerKey = (hand: number, finger: number) => 10 + hand * HAND_KEYS + fing
 const fingerStep = (p: Player, finger: number) =>
   p.zone * HAND_KEYS + (p.thumbFirst ? finger : HAND_KEYS - 1 - finger);
 
-function view(hand: TrackedHand, player: Player, fingers: boolean): HandView {
+function view(hand: TrackedHand, player: Player, style: PlayStyle): HandView {
   const span = LIMITS.pinchGone - LIMITS.pinchCertain;
   return {
     id: hand.id,
@@ -478,7 +517,9 @@ function view(hand: TrackedHand, player: Player, fingers: boolean): HandView {
     closeness: Math.min(1, Math.max(0, (LIMITS.pinchGone - hand.shape.pinchFlat) / span)),
     step: player.step,
     sounding: player.sounding,
-    fingers: fingers
+    fingers: style === 'paper'
+      ? player.holding.map((held, f) => ({ step: held ?? player.taps.over(f), down: held !== null, depth: held === null ? 0 : 1 }))
+      : style === 'fingers'
       ? player.holding.map((held, f) => ({
           step: held ?? fingerStep(player, f),
           down: held !== null,

@@ -8,7 +8,7 @@ Needs Python with Pillow, and ffmpeg.  Usage: python3 make_clip.py OUTPUT_DIR
 """
 import io, json, math, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 URL = ("https://huggingface.co/datasets/GestureDetectionConnoisseurs/hagrid_subsets/"
        "resolve/main/hagrid-export_5_images.zip")
@@ -97,6 +97,17 @@ STRINGS = [
 ]
 
 
+# A sheet of paper on a table, as a phone standing in front of it sees it, and
+# a pointing hand that taps it. Seconds, then from where to where the fingertip
+# goes: across the paper, and how high above it in centimetres.
+SHEET = [(0.31, 0.56), (0.69, 0.56), (0.79, 0.78), (0.21, 0.78)]
+TAPS, _at = [(1.5, None, None, 0, 0), (0.6, 0.5, 0.5, 6, 0), (0.8, 0.5, 0.5, 0, 0)], 0.5
+for _to in (0.24, 0.60, 0.78, 0.42):
+    TAPS += [(0.2, _at, _at, 0, 3.2), (0.25, _at, _to, 3.2, 3.2), (0.1, _to, _to, 3.2, 0), (0.55, _to, _to, 0, 0)]
+    _at = _to
+TAPS += [(0.4, _at, _at, 0, 8), (0.8, None, None, 0, 0)]
+
+
 def load(out):
     path = out / "hagrid5.zip"
     if not path.exists():
@@ -127,12 +138,12 @@ def best_hand(z, names, notes, labels):
         im = ImageOps.mirror(im)
         px = [(im.width - x, y) for x, y in px]
     print(f"{labels[0]}: {image_id}, palm is {size:.0%} of the photo's height")
-    return im, px[0], px[9]
+    return im, px[0], px[9], px
 
 
 def place(hand, cx, cy, palm, box):
     """Draws a photo so the hand's middle knuckle lands on (cx, cy), upright, at a set size."""
-    im, wrist, knuckle = hand
+    im, wrist, knuckle = hand[:3]
     scale = math.dist(wrist, knuckle) / palm
     turn = math.atan2(knuckle[0] - wrist[0], wrist[1] - knuckle[1])
     c, s = math.cos(turn) * scale, math.sin(turn) * scale
@@ -152,13 +163,17 @@ def main():
         "fist": best_hand(z, names, notes, ["fist"]),
         "four": best_hand(z, names, notes, ["four"]),
         "rock": best_hand(z, names, notes, ["rock"]),
+        "point": best_hand(z, names, notes, ["one"]),
     }
+    if len(sys.argv) > 2:  # only the clip that was named, while working on it
+        return render(out, hands, TAPS, "paper", "paper-timeline", draw=tapping)
     render(out, hands, SCENES, "camera", "timeline")
     # Off-centre, so that the hand clearly belongs to one octave.
     render(out, hands, KEYS, "keys", "keys-timeline", 0.68)
     render(out, hands, MOVES, "moves", "moves-timeline", draw=free)
     render(out, hands, GUITAR, "guitar", "guitar-timeline", draw=free)
     render(out, hands, STRINGS, "strings", "strings-timeline", draw=free)
+    render(out, hands, TAPS, "paper", "paper-timeline", draw=tapping)
 
 
 def scripted(hands, scene, k, i, x, empty):
@@ -192,6 +207,51 @@ def free(hands, scene, k, i, x, empty):
     seam = round((ax + bx) / 2)
     frame.paste(place(hands[parts[1][0]], bx, by, palm, (W, H)).crop((seam, 0, W, H)), (seam, 0))
     return frame
+
+
+BONES = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [5, 9, 10, 11, 12], [9, 13, 14, 15, 16], [13, 17, 18, 19, 20], [0, 17]]
+
+
+def tapping(hands, scene, k, i, x, empty):
+    """A table with a sheet of paper, and a hand cut out of its photo, fingers towards the phone."""
+    frame = Image.new("RGB", (W, H), (88, 66, 50))
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((0, 0, W, H * 0.36), fill=(120, 118, 124))
+    corners = [(a * W, b * H) for a, b in SHEET]
+    draw.polygon(corners, fill=(228, 226, 220))
+    for n in range(12):
+        u = n / 11
+        ends = [tuple(p + (q - p) * u for p, q in zip(corners[a], corners[b])) for a, b in ((0, 1), (3, 2))]
+        draw.line(ends, fill=(60, 60, 70), width=1)
+    _, u0, u1, lift0, lift1 = scene
+    if u0 is None:
+        return frame.filter(ImageFilter.GaussianBlur(0.6))
+    ease = k * k * (3 - 2 * k)
+    u, lift = u0 + (u1 - u0) * ease, lift0 + (lift1 - lift0) * ease
+    depth = 0.55
+    left, right = [tuple(p + (q - p) * depth for p, q in zip(corners[a], corners[b])) for a, b in ((0, 3), (1, 2))]
+    cm = (right[0] - left[0]) / 28
+    tip = (left[0] + (right[0] - left[0]) * u, left[1] - lift * cm)
+
+    im, wrist, _, px = hands["point"]
+    size = math.dist(px[0], px[9]) / (9 * cm)
+    # Turn the photo so that the index finger points down the picture.
+    turn = math.atan2(px[8][0] - px[5][0], px[5][1] - px[8][1]) + math.pi
+    c, s = math.cos(turn) * size, math.sin(turn) * size
+    coeffs = (c, -s, px[8][0] - c * tip[0] + s * tip[1], s, c, px[8][1] - s * tip[0] - c * tip[1])
+    mask = Image.new("L", im.size, 0)
+    pen = ImageDraw.Draw(mask)
+    thick = math.dist(px[0], px[9]) * 0.27
+    pen.polygon([px[j] for j in (0, 5, 9, 13, 17)], fill=255)
+    for bone in BONES:
+        for a, b in zip(bone, bone[1:]):
+            pen.line([px[a], px[b]], fill=255, width=round(thick))
+        for j in bone:
+            r = thick / 2
+            pen.ellipse((px[j][0] - r, px[j][1] - r, px[j][0] + r, px[j][1] + r), fill=255)
+    warp = lambda picture: picture.transform((W, H), Image.AFFINE, coeffs, Image.BICUBIC)
+    frame.paste(warp(im), (0, 0), warp(mask).filter(ImageFilter.GaussianBlur(1.2)))
+    return frame.filter(ImageFilter.GaussianBlur(0.6))
 
 
 def render(out, hands, scenes, clip, script, x=0.5, draw=scripted):

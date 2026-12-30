@@ -17,6 +17,8 @@ export interface TrackedHand {
   side: 'left' | 'right';
   visible: boolean;
   points: number[];
+  /** The same, unsmoothed, for what cannot wait. */
+  raw: number[];
   palm: { x: number; y: number };
   tip: { x: number; y: number };
   size: number;
@@ -103,6 +105,7 @@ export class HandTracker {
         side: hand.d.side,
         visible: true,
         points: [],
+        raw: [],
         palm: hand.palm,
         tip: hand.palm,
         size: 0,
@@ -136,6 +139,7 @@ export class HandTracker {
     if (t - k.seenAt > 120) for (const f of [...k.filters, ...k.shapeFilters, ...k.fingerFilters]) f.reset();
     k.visible = true;
     k.seenAt = t;
+    k.raw = points;
     k.points = points.map((v, i) => k.filters[i].next(v, t));
     k.palm = palmCentre(k.points);
     k.tip = { x: (k.points[8] + k.points[16]) / 2, y: (k.points[9] + k.points[17]) / 2 };

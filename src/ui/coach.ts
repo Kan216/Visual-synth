@@ -2,7 +2,7 @@ import { load, save } from '../app/store';
 import type { TrackingFrame } from '../core/types';
 
 /** Every way of playing has its own lessons. */
-export type Way = 'pinch' | 'fingers' | 'strings' | 'split' | 'easy' | 'chord' | 'lead';
+export type Way = 'pinch' | 'fingers' | 'strings' | 'paper' | 'split' | 'easy' | 'chord' | 'lead';
 
 interface Lesson {
   text: string;
@@ -34,6 +34,8 @@ const FLICK: Lesson = { text: 'Flick a finger through the string to play it', do
 const MORE: Lesson = { text: 'Pull out another. Longer is lower', done: (f, seen) => seen.has('made') && !!f.strings && f.strings.length > 1 };
 const STRETCH: Lesson = { text: 'Pinch the end of a string and stretch it to another note', done: (_, seen) => seen.has('stretched') };
 
+const TAP: Lesson = { text: 'Lift one finger and tap a key', done: saw('noteOn') };
+
 /** Each step is finished by really doing the gesture, so nobody has to press Next. */
 const LESSONS: Record<Way, Lesson[]> = {
   pinch: [{ text: 'Prop up your phone and show it one hand', done: (f) => f.hands.length > 0 }, OPEN, PINCH, MOVE, FIST, PALM, VOLUME],
@@ -43,6 +45,11 @@ const LESSONS: Record<Way, Lesson[]> = {
     OCTAVE, FIST, PALM,
   ],
   strings: [{ text: 'Show both hands', done: (f) => f.hands.length > 1 }, PULL, FLICK, MORE, STRETCH],
+  paper: [
+    { text: 'Stand the phone on a few books, facing a sheet of paper. Drag the corners onto it, then rest a hand on the paper', done: (f) => f.hands.some((x) => x.fingers?.some((k) => k.step >= 0)) },
+    TAP,
+    { text: 'Tap a different key. Your other fingers can stay down', done: (_, seen) => seen.has('high') || seen.has('low') },
+  ],
   split: [{ text: 'Show both hands', done: (f) => f.hands.length > 1 }, SPLIT, { ...SPLIT, text: 'Again, on a different note', done: (_, seen) => seen.has('high') || seen.has('low') }],
   easy: [STRUM, UP, { text: 'Pinch to play a melody note over the chord', done: saw('noteOn') }],
   chord: [FRET, STRUM, CHORD],
@@ -59,6 +66,7 @@ export const PRACTICE: Record<string, { way: Way; lessons: Lesson[] }> = {
   swipe: { way: 'pinch', lessons: [SWIPE, { ...SWIPE, text: 'And once more' }] },
   fingers: { way: 'fingers', lessons: LESSONS.fingers.slice(0, 4) },
   strings: { way: 'strings', lessons: LESSONS.strings },
+  paper: { way: 'paper', lessons: LESSONS.paper },
   split: { way: 'split', lessons: LESSONS.split },
   strum: { way: 'easy', lessons: [STRUM, UP] },
   chords: { way: 'chord', lessons: LESSONS.chord },

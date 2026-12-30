@@ -1,5 +1,6 @@
 import { EFFECT_PRESETS, patchOf, type Family } from '../audio/patches';
 import type { AudioCommand, Effects, Layer, PlayConfig, PlayStyle, StringSpot } from '../core/types';
+import { FIRST_QUAD, isSheet, paperRows, type Quad } from '../gesture/paper';
 import { BACKING } from '../music/backing';
 import { fretsIn, onGuitar } from '../music/fretboard';
 import { fullName, harmony, SCALES, type ScaleName } from '../music/scale';
@@ -10,6 +11,8 @@ export interface Hands {
   style: PlayStyle;
   hands: 'both' | 'split';
   swapped: boolean;
+  /** Corners of the sheet of paper on the stage. */
+  paper: Quad;
 }
 
 export interface Mix {
@@ -38,7 +41,7 @@ const EASY: Record<ScaleName, ScaleName> = {
 export class Director {
   setup: Setup;
   plan: Plan;
-  hands: Hands = { style: 'pinch', hands: 'both', swapped: false };
+  hands: Hands = { style: 'pinch', hands: 'both', swapped: false, paper: FIRST_QUAD };
   /** Recorded loops, oldest first. */
   loops: Layer[] = [];
   /** Faders of the parts the app plays. */
@@ -120,6 +123,7 @@ export class Director {
   setHands(hands: Partial<Hands>): void {
     const was = this.hands;
     this.hands = { ...was, ...hands };
+    if (!isSheet(this.hands.paper)) this.hands.paper = was.paper;
     // Strings want a sound that rings by itself. A held one would drone.
     if (this.hands.style === 'strings' && was.style !== 'strings' && SUSTAINED.has(patchOf(this.setup.patch).family)) this.setPatch('pluck-harp');
     this.sendHands();
@@ -181,6 +185,7 @@ export class Director {
     return {
       ...hands,
       style: this.style ?? hands.style,
+      rows: paperRows(plan.drumming),
       ring: SUSTAINED.has(patchOf(setup.patch).family) ? 900 : 3000,
       ladder: plan.ladder,
       harmony: setup.chords && !plan.drumming && !this.soloing && !mode

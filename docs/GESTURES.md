@@ -82,6 +82,28 @@ Under **Hands**, *Air strings* is a third style. Strings are made, tuned and pla
 Checked with simulated movement of a real hand's landmarks at 15, 30 and 60 fps, and in the whole app with a clip of
 two real hands. Limits are at the top of `src/gesture/airStrings.ts`.
 
+## Paper keys
+
+Under **Hands**, *Paper keys* turns a sheet of white paper into a keyboard, or into ten pads with the drum machine.
+
+1. Stand the phone upright on a few books, screen towards you, with the paper 30 to 50 cm in front of it, long side across.
+2. The app looks for the sheet while no hand is in the picture. If it misses, drag the four corners onto it.
+   Tilt the phone so that the whole sheet shows above the buttons, above all when the phone lies on its side.
+3. Tap with any finger. Others can stay down. Hold for a long note, lift to end it, slide to move to the next key.
+
+**One camera cannot feel a touch.** What counts is a fingertip that comes down at least 0.7 cm and then stops. So:
+
+- A finger must be seen to lift. Pressing harder on paper you already touch does nothing.
+- From straight above a tap cannot be seen at all, since it only goes away from the camera. The phone has to look from the front.
+- Tapping in the air above the sheet plays too.
+- A finger that comes along with its neighbour is told apart by how far it moved, compared with the others and the knuckles.
+- One pointing finger is carried by the whole hand, so there it must have gone up before it comes down.
+
+Sizes in centimetres come from the sheet, taken to be 28 cm wide. Checked with a simulated table, camera and hand at 10
+to 60 fps, with jitter added: 98 to 100% of taps heard, all on the right key, about 45 ms after touching at 30 fps and
+145 ms at 10 fps. No notes from hands that rested, slid or arrived. In the whole app it is checked with one photographed
+hand moved over a drawn sheet. Limits are at the top of `src/gesture/paperTaps.ts`.
+
 ## How a pose is decided
 
 `src/gesture/features.ts` reduces 21 landmarks to a few ratios of palm length, so hand size and distance from the

@@ -2,8 +2,8 @@
 
 export type Pose = 'none' | 'neutral' | 'open' | 'pinch' | 'fist';
 
-/** How hands play: one note per pinch, one per finger, or by plucking strings hung in the air. */
-export type PlayStyle = 'pinch' | 'fingers' | 'strings';
+/** How hands play: one note per pinch, one per finger, by plucking strings hung in the air, or by tapping keys on a sheet of paper. */
+export type PlayStyle = 'pinch' | 'fingers' | 'strings' | 'paper';
 
 /** What the gesture layer needs to know about how the player wants to play. */
 export interface PlayConfig {
@@ -18,6 +18,9 @@ export interface PlayConfig {
   harmony: number[][];
   /** How long a plucked air string's note is held, in milliseconds. */
   ring: number;
+  /** Corners of the sheet of paper on the stage, see gesture/paper.ts, and rows of keys on it. */
+  paper: readonly number[];
+  rows: number;
   guitar: null | {
     mode: 'easy' | 'chord' | 'lead';
     chords: { name: string; midis: number[] }[];

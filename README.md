@@ -23,6 +23,8 @@ lets you practise one. How they are recognised is in [docs/GESTURES.md](docs/GES
   choose the note while the other plays it.
 - **Air strings:** pinch with both hands, pull a glowing string out of the air, let go, and flick it. Longer is lower.
   Up to eight at once, always in your key, and they stay where you hang them.
+- **Paper keys:** put a sheet of paper on the table, stand the phone facing it, and tap the paper like a piano. The app
+  finds the sheet and lays the keys on it. Draw your own keys on it, or leave it blank.
 - **Electric guitar:** *Easy* picks the chords while you strum. *Chords* puts nine chords on a neck in the air. *Lead*
   picks single strings, with hammer-ons, slides and bends. Eight tones.
 - **Easy mode** (on at first): every note fits the key and lands on the beat. Eight moods set key, scale, tempo, sound,

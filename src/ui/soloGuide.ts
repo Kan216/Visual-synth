@@ -142,7 +142,7 @@ export class SoloPlayer {
     if (target === null) text = 'You played the whole solo';
     else if (fingers && frame?.hands.length && !frame.hands.some((x) => x.fingers?.some((f) => f.step === target))) {
       text = target < HAND_KEYS ? 'Move to the left half' : 'Move to the right half';
-    } else if (position === 0) text = fingers ? 'Bend the glowing finger' : 'Pinch on the glowing line';
+    } else if (position === 0) text = fingers ? 'Bend the glowing finger' : this.director.hands.style === 'paper' ? 'Tap the glowing key' : 'Pinch on the glowing line';
     setText($('progress'), text);
   }
 }

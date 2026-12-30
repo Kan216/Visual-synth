@@ -167,6 +167,43 @@ body:not([data-style='pinch']) #notes { display: none; }
 #neck .string { font-size: 13px; font-weight: 500; }
 #neck .spot { margin-top: -40px; opacity: 0; font-size: 22px; transition: opacity 0.15s; }
 
+/* Keys on a sheet of paper, and its corners */
+#paper { position: absolute; inset: 0; pointer-events: none; }
+body:not([data-style='paper']) #paper { display: none; }
+#paper span { position: absolute; top: 0; left: 0; font-weight: 650; opacity: 0.85; text-shadow: 0 0 5px var(--night), 0 0 3px var(--night); }
+#paper .on, #paper [data-target] { opacity: 1; color: #fff; }
+#paper > button:not(.find) {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  touch-action: none;
+  cursor: grab;
+}
+#paper > button:not(.find)::after {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: auto;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: rgb(34 220 255 / 0.4);
+}
+#paper .find {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 66px);
+  right: calc(var(--pad) - 6px);
+  border-radius: 22px;
+  background: var(--glass);
+  font-size: 15px;
+}
+/* Hands are not followed while a panel is open, so nothing can be placed. */
+#studio:has(#panel:not([hidden])) #paper button { display: none; }
+body[data-style='paper'] #toast { top: calc(env(safe-area-inset-top) + 124px); }
+
 /* Counting in a recording */
 #count {
   position: absolute;
