@@ -209,7 +209,7 @@ export interface TrackingFrame {
   learned: Calibration | null;
   /** Milliseconds spent in the hand tracking model. */
   inferenceMs: number;
-  /** Epoch milliseconds when the camera frame was handed over. */
+  /** Epoch milliseconds when the camera frame reached us. */
   capturedAt: number;
 }
 
@@ -225,7 +225,8 @@ export interface Viewport {
 }
 
 export type TrackerRequest =
-  | { type: 'init'; assetBase: string }
+  /** `prefer` is where the model ran best last time. */
+  | { type: 'init'; assetBase: string; prefer: 'GPU' | 'CPU' | null }
   | { type: 'audioPort'; port: MessagePort }
   | { type: 'viewport'; viewport: Viewport }
   | { type: 'play'; config: PlayConfig }

@@ -51,10 +51,25 @@ involved, so a slow frame of visuals can never delay or drop a note.
 
 ### Keeping delay down
 
-- At most one camera frame is in flight. A phone that cannot keep up skips frames; it never queues them.
+- At most one camera frame is in flight, always the newest. The next one leaves the moment the last is done, rather than
+  with the camera's next picture, which used to cost every second frame on many phones.
+- Two copies of the model (`twoModels.ts`). Asked for two hands, the model searches the whole picture for a second one
+  whenever it sees only one, which doubles its work. With one hand up, a copy that wants only one takes over, and the
+  other looks for a second hand three times a second.
+- The model is timed once on the GPU and the CPU, and the faster one is remembered.
+- The hand is drawn where it should be by now, not where it was when the picture was taken (`src/render/ahead.ts`).
+- Notes wait for the beat for at most 45 ms.
+- Connecting the camera straight to the worker was tried and measured: more than twice as slow, so it is not used.
 - The model is loaded and warmed up while the home screen is showing.
 - 640×480 at up to 60 fps: the model works at 224 px, so more pixels only add delay, while more frames remove it.
-- The renderer lowers its own resolution if it falls behind.
+- The renderer draws at most about 60 to 90 times a second, and lowers its own resolution if it falls behind.
+
+In Chromium on the development machine (four cores, no GPU), with the same clips before and after these:
+
+| | Before | After |
+| --- | --- | --- |
+| One hand | 9.9 fps, 86 ms from picture to gesture | 18.4 fps, 48 ms |
+| Two hands | 10.7 fps, 93 ms | 13.8 fps, 79 ms |
 
 ### When things go wrong
 
@@ -62,6 +77,7 @@ involved, so a slow frame of visuals can never delay or drop a note.
 | --- | --- |
 | Camera refused, missing, or in use elsewhere | A plain explanation and a retry |
 | No worker, or no usable GPU | Main thread, or CPU, automatically |
+| Tracking crashes, goes silent, or loses the GPU | It starts over by itself, on the CPU the second time. A message only after three times in a minute |
 | Hand hidden briefly | Note held for 280 ms, then released |
 | Tracking dies with a note held | The audio thread releases it after 1.5 s |
 | App left | Camera and sound stop at once; one tap to continue |
@@ -73,8 +89,7 @@ involved, so a slow frame of visuals can never delay or drop a note.
 
 - **Loops hold commands, not sound:** note on, strum, glide, off, each with a position in beats. They are small, follow
   tempo and key changes, and can be saved, muted and undone. The backing drums, bass and chords are the same kind of loop.
-- **Quantizing** moves a note forward to the grid if it is early, and plays it at once if it is late. A live note is
-  never held back by more than a fraction of a beat; a recorded one is stored exactly on the grid.
+- **Quantizing** moves a note forward to the grid if it is no more than 45 ms early, and plays it at once otherwise; a recorded one is stored exactly on the grid.
 - **Switching instrument** changes only what the hands play, so everything else keeps going.
 - **Chords advance** with the bars when the beat plays, or every four strums when it does not.
 

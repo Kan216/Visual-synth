@@ -141,12 +141,8 @@ async function perform(): Promise<void> {
     if (mine !== attempt) return;
 
     if (page) closePage();
-    tracking.connectAudio(audio.openPort());
-    tracking.setViewport({ aspect: stage!.aspect });
-    if (calibration) tracking.calibrate(calibration);
-    director.forgetTracker();
+    briefTracker();
     director.sync();
-    tracking.hangStrings(director.setup.strings);
     stage!.setVideo(camera.video);
     // Coming back from copying a tab, the solo sheet is still open. Tracking
     // starts when it closes.
@@ -172,6 +168,15 @@ async function perform(): Promise<void> {
   } finally {
     if (mine === attempt) resetStart();
   }
+}
+
+/** Tells a tracker that has just been loaded everything it has to know. */
+function briefTracker(): void {
+  tracking.connectAudio(audio.openPort());
+  tracking.setViewport({ aspect: stage!.aspect });
+  if (calibration) tracking.calibrate(calibration);
+  director.briefTracker();
+  tracking.hangStrings(director.setup.strings);
 }
 
 function resetStart(): void {
@@ -216,6 +221,16 @@ camera.onLost = () => {
   halt();
   const [title, text] = CAMERA_HELP.busy;
   notice(title, text, 'Try again', perform);
+};
+tracking.prefer = load<'GPU' | 'CPU' | null>('delegate', null);
+tracking.onHost = (delegate) => save('delegate', delegate);
+tracking.onPause = () => {
+  if (screen === 'studio') setStatus('One moment', 'muted');
+};
+tracking.onRestart = () => {
+  if (screen !== 'studio' || !camera.active) return;
+  briefTracker();
+  if (!solo.sheetOpen && !panel) tracking.start(camera.video);
 };
 tracking.onFailure = (message) => {
   console.error('Tracking stopped:', message);
@@ -591,6 +606,8 @@ $('open-sessions').addEventListener('click', async () => {
 /* ---------- While performing ---------- */
 
 let frames = 0;
+let cameraFps = 0;
+let picturesBefore = 0;
 let trackingFps = 0;
 let countedAt = performance.now();
 let latency = 0;
@@ -670,6 +687,9 @@ document.addEventListener('pointerdown', () => {
 setInterval(() => {
   const now = performance.now();
   trackingFps = (frames * 1000) / (now - countedAt);
+  const pictures = camera.pictures;
+  cameraFps = Math.max(0, ((pictures - picturesBefore) * 1000) / (now - countedAt));
+  picturesBefore = pictures;
   frames = 0;
   countedAt = now;
   showTape();
@@ -678,6 +698,7 @@ setInterval(() => {
 
 function showReadout(): void {
   readout.textContent = [
+    `Camera    ${cameraFps.toFixed(0)} fps${tracking.cameraDelay > 1 ? `, ${tracking.cameraDelay.toFixed(0)} ms late` : ''}`,
     `Tracking  ${trackingFps.toFixed(0)} fps (${tracking.host})`,
     `Model     ${inference.toFixed(0)} ms`,
     `Camera to gesture  ${latency.toFixed(0)} ms`,
@@ -693,9 +714,13 @@ function showReadout(): void {
 
 if (stage) {
   const wave = new Float32Array(1024);
+  let drawnAt = 0;
   const loop = (now: number) => {
     requestAnimationFrame(loop);
-    if (document.hidden) return;
+    // Sixty times a second is plenty. The rest of a fast screen's frames are
+    // better spent on finding hands.
+    if (document.hidden || now - drawnAt < 11) return;
+    drawnAt = now;
     stage!.draw(now, screen !== 'home' && audio.readWave(wave) ? wave : null);
     if (screen === 'studio') {
       overlays!.place(solo.target);

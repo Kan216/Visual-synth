@@ -67,7 +67,7 @@ export class HandTracker {
   }
 
   update(detections: Detection[], videoAspect: number, t: number): TrackedHand[] {
-    const hands = this.withoutGhosts(detections, videoAspect).map((d) => {
+    const hands = distinct(detections, videoAspect).map((d) => {
       const points = toStage(d.image, videoAspect, this.viewport.aspect);
       return { d, points, palm: palmCentre(points) };
     });
@@ -113,8 +113,8 @@ export class HandTracker {
         bornAt: t,
         seenAt: t,
         sideVotes: 0,
-        filters: hand.points.map(() => new OneEuro(1.6, 14)),
-        shapeFilters: [new OneEuro(5, 4), new OneEuro(5, 4)],
+        filters: hand.points.map(() => new OneEuro(2, 30, 6)),
+        shapeFilters: [new OneEuro(5, 4, 6), new OneEuro(5, 4, 6)],
         fingerFilters: newFingerFilters(),
       };
       this.follow(track, hand.d, hand.points, videoAspect, t);
@@ -136,7 +136,7 @@ export class HandTracker {
 
   private follow(k: Track, d: Detection, points: number[], videoAspect: number, t: number): void {
     // After a gap the old velocity is meaningless; start smoothing afresh.
-    if (t - k.seenAt > 120) for (const f of [...k.filters, ...k.shapeFilters, ...k.fingerFilters]) f.reset();
+    if (t - k.seenAt > 200) for (const f of [...k.filters, ...k.shapeFilters, ...k.fingerFilters]) f.reset();
     k.visible = true;
     k.seenAt = t;
     k.raw = points;
@@ -157,23 +157,21 @@ export class HandTracker {
     }
   }
 
-  /** The model occasionally reports the same hand twice. Keep the surer one. */
-  private withoutGhosts(detections: Detection[], videoAspect: number): Detection[] {
-    const kept: Detection[] = [];
-    for (const d of [...detections].sort((a, b) => b.score - a.score)) {
-      const size = palmSize(d.image, videoAspect);
-      const c = d.image[9];
-      const twin = kept.some(
-        (o) => Math.hypot((o.image[9].x - c.x) * videoAspect, o.image[9].y - c.y) < size * 0.4,
-      );
-      if (!twin) kept.push(d);
-    }
-    return kept;
-  }
-
   private gap(a: { x: number; y: number }, b: { x: number; y: number }): number {
     return Math.hypot((a.x - b.x) * this.viewport.aspect, a.y - b.y);
   }
+}
+
+/** The model occasionally reports the same hand twice. Keeps the surer one. */
+export function distinct(detections: Detection[], videoAspect: number): Detection[] {
+  const kept: Detection[] = [];
+  for (const d of [...detections].sort((a, b) => b.score - a.score)) {
+    const size = palmSize(d.image, videoAspect);
+    const c = d.image[9];
+    const twin = kept.some((o) => Math.hypot((o.image[9].x - c.x) * videoAspect, o.image[9].y - c.y) < size * 0.4);
+    if (!twin) kept.push(d);
+  }
+  return kept;
 }
 
 function palmCentre(p: number[]): { x: number; y: number } {

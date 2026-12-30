@@ -90,10 +90,21 @@ describe('keeping notes in time', () => {
     const desk = new Desk();
     desk.band.run({ type: 'snap', grid: 0.5 });
     desk.band.run({ type: 'transport', playing: true });
-    desk.render(0.9); // beat 1.8 at 120 bpm
+    desk.render(0.965); // 35 ms before beat 2 at 120 bpm
     desk.tap();
     const [first] = onsets(desk.render(0.5));
-    expect(0.9 + first).toBeCloseTo(1, 2);
+    expect(0.965 + first).toBeCloseTo(1, 2);
+  });
+  it('never holds a note back for long, however far off the beat it is', () => {
+    for (const bpm of [60, 120, 160]) for (let at = 1; at < 1.6; at += 0.031) {
+      const desk = new Desk();
+      desk.band.run({ type: 'tempo', bpm });
+      desk.band.run({ type: 'snap', grid: 0.25 });
+      desk.band.run({ type: 'transport', playing: true });
+      desk.render(at);
+      desk.tap();
+      expect(onsets(desk.render(0.3))[0]).toBeLessThan(0.052);
+    }
   });
   it('plays a note that is only just late right away', () => {
     const desk = new Desk();
@@ -107,9 +118,9 @@ describe('keeping notes in time', () => {
     const desk = new Desk();
     desk.band.run({ type: 'snap', grid: 0.5 });
     desk.band.run({ type: 'transport', playing: true });
-    desk.render(0.88);
+    desk.render(0.96);
     desk.tap();
-    desk.render(0.03);
+    desk.render(0.02);
     desk.lift();
     expect(onsets(desk.render(0.4))).toHaveLength(1);
     expect(desk.band.heldCount).toBe(0);

@@ -1,5 +1,6 @@
 import type { Family } from '../audio/patches';
 import type { GuitarView, HandView, Range, StageEvent, StringView, TrackingFrame } from '../core/types';
+import { ahead } from './ahead';
 import { keyBox, Sheet, type Quad } from '../gesture/paper';
 import { fretX, NECK, padAt, side, stringY, STRINGS } from '../gesture/neck';
 import { FULL_RANGE, stepY } from '../music/scale';
@@ -56,7 +57,10 @@ interface Thread {
 }
 interface Actor {
   hand: HandView;
-  /** Eased copies, so 30 fps tracking still moves smoothly on a 60 or 120 Hz screen. */
+  /** How fast each point moves, per second, and when it was seen there. */
+  speed: number[];
+  seenAt: number;
+  /** Where they are drawn: carried on from where they were seen to where they should be now. */
   points: number[];
   trail: number[];
   presence: number;
@@ -108,7 +112,8 @@ export class Stage {
   private volume: number | null = null;
   private flip = 0;
   private slow = 0;
-  private ratio = Math.min(devicePixelRatio || 1, 2);
+  /** Glows need no finer grid than this, and tracking may be sharing the GPU. */
+  private ratio = Math.min(devicePixelRatio || 1, 1.5);
   private lost = false;
   private readonly calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   /** Smoothed drawing rate, for the diagnostics readout. */
@@ -231,10 +236,19 @@ export class Stage {
     for (const hand of frame.hands) {
       seen.add(hand.id);
       const actor = this.actors.get(hand.id);
-      if (actor) actor.hand = hand;
-      else {
+      if (actor) {
+        const dt = (frame.capturedAt - actor.seenAt) / 1000;
+        // After a gap, how it got here says nothing about where it goes.
+        actor.speed = hand.visible && dt > 0 && dt < 0.25
+          ? hand.points.map((p, i) => (p - actor.hand.points[i]) / dt)
+          : hand.points.map(() => 0);
+        actor.seenAt = frame.capturedAt;
+        actor.hand = hand;
+      } else {
         this.actors.set(hand.id, {
           hand,
+          speed: hand.points.map(() => 0),
+          seenAt: frame.capturedAt,
           points: [...hand.points],
           trail: [...hand.points],
           presence: 0,
@@ -404,9 +418,11 @@ export class Stage {
 
   private advance(dt: number, aspect: number): void {
     const ease = 1 - Math.exp(-dt / 0.022);
+    const follow = 1 - Math.exp(-dt / 0.012);
+    const clock = performance.timeOrigin + performance.now();
     for (const a of this.actors.values()) {
       const h = a.hand;
-      for (let i = 0; i < a.points.length; i++) a.points[i] += (h.points[i] - a.points[i]) * ease;
+      for (let i = 0; i < a.points.length; i++) a.points[i] += (ahead(h.points[i], a.speed[i], (clock - a.seenAt) / 1000) - a.points[i]) * follow;
       a.presence += ((h.visible ? 1 : 0) - a.presence) * (1 - Math.exp(-dt * 10));
       a.glow += ((h.sounding ? 1 : 0) - a.glow) * (1 - Math.exp(-dt * 14));
       const c = this.colour(h.step);

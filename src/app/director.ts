@@ -209,8 +209,9 @@ export class Director {
   }
 
   /** The tracker was restarted and knows nothing. */
-  forgetTracker(): void {
+  briefTracker(): void {
     this.sentHands = '';
+    this.sendHands();
   }
 
   private sendProgression(): void {

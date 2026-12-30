@@ -9,6 +9,8 @@ const SLICE = 64;
 const BAR = 4;
 /** Seconds between neighbouring strings in a strum, for a soft and a hard one. */
 const BRUSH = [0.019, 0.008];
+/** No note is held back for longer than this to put it on the beat. */
+const LONGEST_WAIT_S = 0.045;
 /** Keys used by strummed strings. */
 const STRUM_KEY = 200;
 
@@ -375,7 +377,9 @@ export class Band {
       return;
     }
     const past = this.beat / this.grid - Math.floor(this.beat / this.grid);
-    if (past < 0.35 && !queued) return this.play(c);
+    // Only a note that is nearly on time waits. Any longer would feel like a slow phone.
+    const wait = ((1 - past) * this.grid * 60) / this.bpm;
+    if (wait > LONGEST_WAIT_S && !queued) return this.play(c);
     this.waiting.push({ beat: (Math.floor(this.beat / this.grid) + 1) * this.grid, command: c });
   }
 

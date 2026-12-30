@@ -27,7 +27,7 @@ lets you practise one. How they are recognised is in [docs/GESTURES.md](docs/GES
   finds the sheet and lays the keys on it. Draw your own keys on it, or leave it blank.
 - **Electric guitar:** *Easy* picks the chords while you strum. *Chords* puts nine chords on a neck in the air. *Lead*
   picks single strings, with hammer-ons, slides and bends. Eight tones.
-- **Easy mode** (on at first): every note fits the key and lands on the beat. Eight moods set key, scale, tempo, sound,
+- **Easy mode** (on at first): every note fits the key, and notes that are nearly on the beat land on it. Eight moods set key, scale, tempo, sound,
   beat and chords in one tap.
 - **A band:** drum, bass and chord patterns from 60 to 160 BPM that follow your key and chords.
 - **Loops:** record 1, 2, 4 or 8 bars, up to six on top of each other. Undo, mute, mix, delete or clear them.

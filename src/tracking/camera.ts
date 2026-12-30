@@ -62,6 +62,11 @@ export class Camera {
     this.video.srcObject = null;
   }
 
+  /** Pictures shown so far, for the diagnostics readout. In a dark room there are fewer per second. */
+  get pictures(): number {
+    return this.video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
+  }
+
   get active(): boolean {
     return this.stream?.getVideoTracks()[0]?.readyState === 'live';
   }

@@ -24,7 +24,7 @@ export class Pipeline {
     switch (message.type) {
       case 'init':
         try {
-          this.landmarker = await createLandmarker(message.assetBase);
+          this.landmarker = await createLandmarker(message.assetBase, message.prefer);
           this.reply({ type: 'ready', delegate: this.landmarker.delegate });
         } catch (e) {
           this.reply({ type: 'failed', message: e instanceof Error ? e.message : String(e) });
@@ -67,7 +67,7 @@ export class Pipeline {
     } catch (e) {
       // One bad frame is survivable; the note is held across it. A run of them
       // means the model is gone (for example, the GPU context was lost).
-      if (++this.failures === 15) {
+      if (++this.failures === 6) {
         this.reply({ type: 'failed', message: e instanceof Error ? e.message : String(e) });
       }
     } finally {

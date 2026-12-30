@@ -60,6 +60,7 @@ const spy = (taught) => {
   window.Worker = class extends Real {
     constructor(...a) {
       super(...a);
+      window.__worker = this;
       this.addEventListener('message', (e) => e.data.type === 'result' && window.__frames.push(e.data.frame));
     }
   };
@@ -631,7 +632,28 @@ async function paper() {
   await browser.close();
 }
 
-const scenarios = { play, noCamera, fallback, solo, fingers, moves, guitar, strings, paper, studio, pages };
+/** Tracking that breaks comes back by itself. */
+async function recovery() {
+  const browser = await launch(true);
+  const t = await openPage(browser, 'recovery');
+  await t.start();
+  const frames = () => t.until(() => window.__frames.length > 5, null, 20000);
+  check('tracking runs', await frames());
+  for (const [how, breakIt] of [
+    ['a graphics failure', () => window.__worker.dispatchEvent(new MessageEvent('message', { data: { type: 'failed', message: 'a test' } }))],
+    ['a tracker that dies', () => window.__worker.terminate()],
+  ]) {
+    await t.page.evaluate(breakIt);
+    await t.page.evaluate(() => (window.__frames = []));
+    check(`it survives ${how}`, (await frames()) && (await t.page.getAttribute('body', 'data-screen')) === 'studio');
+    await t.page.evaluate(() => (window.__heard = false));
+    check('and still plays', await t.until(() => window.__frames.some((f) => f.events.some((e) => e.type === 'noteOn')), null, 20000));
+  }
+  t.end();
+  await browser.close();
+}
+
+const scenarios = { play, noCamera, fallback, solo, fingers, moves, guitar, strings, paper, recovery, studio, pages };
 const wanted = process.argv.slice(2);
 const chosen = Object.keys(scenarios).filter((name) => !wanted.length || wanted.includes(name));
 // `play` measures timing, so it gets the machine to itself. The rest can share.
