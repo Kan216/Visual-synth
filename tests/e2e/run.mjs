@@ -15,7 +15,7 @@ const out = join(root, 'tests/e2e/output');
 const clip = join(out, 'camera.mjpeg');
 const film = (name) => join(out, `${name}.mjpeg`);
 const keysClip = film('keys');
-if (!['camera', 'keys', 'moves', 'guitar'].every((n) => existsSync(film(n)))) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
+if (!['camera', 'keys', 'moves', 'guitar', 'strings'].every((n) => existsSync(film(n)))) throw new Error('No camera clip yet: run make_clip.py first (see the top of this file)');
 const timeline = JSON.parse(readFileSync(join(out, 'timeline.json'), 'utf8'));
 const length = timeline.at(-1).end;
 
@@ -54,7 +54,7 @@ const check = (name, ok, detail = '') => {
 
 /** Listens in from outside: tracking results in __frames, and __heard when there is sound. */
 const spy = (taught) => {
-  if (taught) for (const way of ['', '.fingers', '.split', '.easy', '.chord', '.lead']) localStorage.setItem('visual-synth.coached' + way, '1');
+  if (taught) for (const way of ['', '.fingers', '.strings', '.split', '.easy', '.chord', '.lead']) localStorage.setItem('visual-synth.coached' + way, '1');
   window.__frames = [];
   const Real = window.Worker;
   window.Worker = class extends Real {
@@ -551,7 +551,7 @@ async function pages() {
   await t.page.tap('#page-back');
   await t.page.waitForTimeout(400);
   await t.page.tap('#open-learn');
-  check('every gesture is shown', (await t.page.locator('.gestures article').count()) === 11);
+  check('every gesture is shown', (await t.page.locator('.gestures article').count()) === 12);
   await t.press('Practise: Fist');
   await t.page.waitForSelector('body[data-screen=studio]', { timeout: 40000 });
   check('practice confirms a gesture made with a real hand', await t.until(() => /got it/.test(document.querySelector('#coach p').textContent), null, 30000));
@@ -559,7 +559,40 @@ async function pages() {
   await browser.close();
 }
 
-const scenarios = { play, noCamera, fallback, solo, fingers, moves, guitar, studio, pages };
+/** Pulls a string out of the air with two real hands, flicks it, and finds it there again later. */
+async function strings() {
+  const browser = await launch(true, film('strings'));
+  const t = await openPage(browser, 'air strings');
+  await t.start();
+  await t.panel('hands');
+  await t.press('Air strings');
+  await t.page.tap('#panel-done');
+  await t.page.evaluate(() => (window.__frames = []));
+  const has = (type) => t.until((k) => window.__frames.some((f) => f.events.some((e) => e.type === k)), type, 25000);
+  const pulled = await t.until(() => window.__frames.at(-1)?.strings?.some((s) => s.held), null, 25000);
+  await t.page.waitForTimeout(700);
+  await t.shot('strings-pull');
+  check('two pinches pull a string out of the air', pulled && (await has('string')));
+  check('a flick plays it', await has('pluck'));
+  await t.shot('strings-pluck');
+  check('and it is heard', await t.heard());
+  await t.page.waitForTimeout(1500);
+  const plucks = await t.page.evaluate(() => window.__frames.flatMap((f) => f.events.filter((e) => e.type === 'pluck').map((e) => e.velocity)));
+  check('one flick sounds each string once', plucks.length >= 1 && plucks.length <= 4, plucks.map((v) => v.toFixed(2)).join(' '));
+  const kept = () => t.page.evaluate(() => JSON.parse(localStorage.getItem('visual-synth.setup')).strings.length);
+  check('strings are remembered', (await kept()) >= 1);
+  await t.page.reload();
+  await t.start();
+  check('and hang there again after a restart', await t.until(() => window.__frames.some((f) => f.strings?.length >= 1)));
+  await t.panel('hands');
+  await t.press('Clear the strings');
+  await t.page.waitForTimeout(300);
+  check('they can all be put away', (await kept()) === 0);
+  t.end();
+  await browser.close();
+}
+
+const scenarios = { play, noCamera, fallback, solo, fingers, moves, guitar, strings, studio, pages };
 const wanted = process.argv.slice(2);
 const chosen = Object.keys(scenarios).filter((name) => !wanted.length || wanted.includes(name));
 // `play` measures timing, so it gets the machine to itself. The rest can share.

@@ -1,8 +1,8 @@
-import { EFFECT_PRESETS, patchOf } from '../audio/patches';
-import type { AudioCommand, Effects, Layer, PlayConfig, PlayStyle } from '../core/types';
+import { EFFECT_PRESETS, patchOf, type Family } from '../audio/patches';
+import type { AudioCommand, Effects, Layer, PlayConfig, PlayStyle, StringSpot } from '../core/types';
 import { BACKING } from '../music/backing';
 import { fretsIn, onGuitar } from '../music/fretboard';
-import { harmony, SCALES, type ScaleName } from '../music/scale';
+import { fullName, harmony, SCALES, type ScaleName } from '../music/scale';
 import { FIRST_SETUP, planFor, withMood, type Plan, type Setup } from '../music/setup';
 
 /** How the hands are used. Belongs to the player, not to the music. */
@@ -20,6 +20,8 @@ export interface Mix {
 /** More loops than this and slower phones run out of time to play them. */
 export const MOST_LOOPS = 6;
 const HISTORY = 20;
+/** Sounds that go on for as long as they are held. */
+const SUSTAINED = new Set<Family>(['lead', 'pad', 'air', 'bass']);
 
 /** The five-note scale that cannot sound wrong, for each fuller one. */
 const EASY: Record<ScaleName, ScaleName> = {
@@ -116,7 +118,10 @@ export class Director {
   }
 
   setHands(hands: Partial<Hands>): void {
-    this.hands = { ...this.hands, ...hands };
+    const was = this.hands;
+    this.hands = { ...was, ...hands };
+    // Strings want a sound that rings by itself. A held one would drone.
+    if (this.hands.style === 'strings' && was.style !== 'strings' && SUSTAINED.has(patchOf(this.setup.patch).family)) this.setPatch('pluck-harp');
     this.sendHands();
     this.onChange();
   }
@@ -130,6 +135,25 @@ export class Director {
 
   get isGuitar(): boolean {
     return patchOf(this.setup.patch).family === 'guitar';
+  }
+
+  /** The playing style in use, or null while the guitar has its own. */
+  get style(): PlayStyle | null {
+    if (this.guitarMode) return null;
+    // A solo is followed on the ladder or the fingers.
+    return this.soloing && this.hands.style === 'strings' ? 'pinch' : this.hands.style;
+  }
+
+  /** What an air string is called. Two can share a letter, so they say which octave. */
+  stringName(step: number): string {
+    const { drumming, labels, ladder } = this.plan;
+    if (step >= ladder.length) return '';
+    return drumming ? labels[step] : fullName(ladder[step] + patchOf(this.setup.patch).shift);
+  }
+
+  /** Remembers where the air strings hang. Quiet, since it comes from the strings themselves. */
+  keepStrings(strings: StringSpot[]): void {
+    this.setup = { ...this.setup, strings };
   }
 
   /** The guitar mode in use, or null when hands play single notes. */
@@ -156,6 +180,8 @@ export class Director {
     const every = new Set(SCALES.chromatic);
     return {
       ...hands,
+      style: this.style ?? hands.style,
+      ring: SUSTAINED.has(patchOf(setup.patch).family) ? 900 : 3000,
       ladder: plan.ladder,
       harmony: setup.chords && !plan.drumming && !this.soloing && !mode
         ? plan.ladder.map((n) => harmony(n, setup.key, setup.scale))

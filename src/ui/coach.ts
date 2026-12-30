@@ -2,7 +2,7 @@ import { load, save } from '../app/store';
 import type { TrackingFrame } from '../core/types';
 
 /** Every way of playing has its own lessons. */
-export type Way = 'pinch' | 'fingers' | 'split' | 'easy' | 'chord' | 'lead';
+export type Way = 'pinch' | 'fingers' | 'strings' | 'split' | 'easy' | 'chord' | 'lead';
 
 interface Lesson {
   text: string;
@@ -29,6 +29,11 @@ const CHORD: Lesson = { text: 'Move to another chord and strum it with the other
 const PICK: Lesson = { text: 'Flick or pinch with the other hand to pick the string', done: saw('pick') };
 const SLIDE: Lesson = { text: 'Pinch on the neck to press the string, then slide sideways', done: (_, seen) => seen.has('slide') };
 
+const PULL: Lesson = { text: 'Pinch with both hands, pull apart, and let go. You have made a string', done: (f, seen) => seen.has('made') || !!f.strings?.some((s) => !s.held) };
+const FLICK: Lesson = { text: 'Flick a finger through the string to play it', done: saw('pluck') };
+const MORE: Lesson = { text: 'Pull out another. Longer is lower', done: (f, seen) => seen.has('made') && !!f.strings && f.strings.length > 1 };
+const STRETCH: Lesson = { text: 'Pinch the end of a string and stretch it to another note', done: (_, seen) => seen.has('stretched') };
+
 /** Each step is finished by really doing the gesture, so nobody has to press Next. */
 const LESSONS: Record<Way, Lesson[]> = {
   pinch: [{ text: 'Prop up your phone and show it one hand', done: (f) => f.hands.length > 0 }, OPEN, PINCH, MOVE, FIST, PALM, VOLUME],
@@ -37,6 +42,7 @@ const LESSONS: Record<Way, Lesson[]> = {
     { text: 'Now bend a different finger', done: (_, seen) => seen.has('high') || seen.has('low') },
     OCTAVE, FIST, PALM,
   ],
+  strings: [{ text: 'Show both hands', done: (f) => f.hands.length > 1 }, PULL, FLICK, MORE, STRETCH],
   split: [{ text: 'Show both hands', done: (f) => f.hands.length > 1 }, SPLIT, { ...SPLIT, text: 'Again, on a different note', done: (_, seen) => seen.has('high') || seen.has('low') }],
   easy: [STRUM, UP, { text: 'Pinch to play a melody note over the chord', done: saw('noteOn') }],
   chord: [FRET, STRUM, CHORD],
@@ -52,6 +58,7 @@ export const PRACTICE: Record<string, { way: Way; lessons: Lesson[] }> = {
   volume: { way: 'pinch', lessons: [VOLUME] },
   swipe: { way: 'pinch', lessons: [SWIPE, { ...SWIPE, text: 'And once more' }] },
   fingers: { way: 'fingers', lessons: LESSONS.fingers.slice(0, 4) },
+  strings: { way: 'strings', lessons: LESSONS.strings },
   split: { way: 'split', lessons: LESSONS.split },
   strum: { way: 'easy', lessons: [STRUM, UP] },
   chords: { way: 'chord', lessons: LESSONS.chord },
@@ -135,6 +142,7 @@ export class Coach {
     for (const e of frame.events) {
       this.seen.add(e.type);
       if (e.type === 'strum') this.seen.add(e.down ? 'down' : 'up');
+      if (e.type === 'string') this.seen.add(e.fresh ? 'made' : 'stretched');
       if (e.type === 'strum' && frame.guitar) {
         if (this.chord >= 0 && frame.guitar.chord !== this.chord) this.seen.add('new chord');
         this.chord = frame.guitar.chord;

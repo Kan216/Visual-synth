@@ -1,4 +1,4 @@
-import type { Effects, Layer } from '../core/types';
+import type { Effects, Layer, StringSpot } from '../core/types';
 import { DRUMS } from '../audio/drums';
 import { patchOf } from '../audio/patches';
 import { backing, type BackingChoice } from './backing';
@@ -29,6 +29,8 @@ export interface Setup extends BackingChoice {
   autoStrum: boolean;
   /** Length of a recording, in bars. */
   bars: number;
+  /** Air strings that have been hung up. */
+  strings: StringSpot[];
 }
 
 export const FIRST_SETUP: Setup = {
@@ -52,6 +54,7 @@ export const FIRST_SETUP: Setup = {
   allFrets: false,
   autoStrum: false,
   bars: 2,
+  strings: [],
 };
 
 export function withMood(setup: Setup, id: string): Setup {

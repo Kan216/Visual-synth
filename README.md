@@ -21,6 +21,8 @@ lets you practise one. How they are recognised is in [docs/GESTURES.md](docs/GES
   electric guitar, each with three or more presets. All are synthesized live; there are no samples.
 - **Ways to play:** pinch, or *finger keys*, where every finger is a key. With two hands, both can play, or one can
   choose the note while the other plays it.
+- **Air strings:** pinch with both hands, pull a glowing string out of the air, let go, and flick it. Longer is lower.
+  Up to eight at once, always in your key, and they stay where you hang them.
 - **Electric guitar:** *Easy* picks the chords while you strum. *Chords* puts nine chords on a neck in the air. *Lead*
   picks single strings, with hammer-ons, slides and bends. Eight tones.
 - **Easy mode** (on at first): every note fits the key and lands on the beat. Eight moods set key, scale, tempo, sound,

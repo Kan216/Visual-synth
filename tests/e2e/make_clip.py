@@ -79,6 +79,24 @@ GUITAR = [
 ]
 
 
+# Two hands pull a string out of the air and let go. Then one flicks a finger
+# through it, up and down.
+STRINGS = [
+    (1.2, ("open", 0.36, 0.36, 0.42, 0.42), ("open", 0.64, 0.64, 0.42, 0.42)),
+    (0.5, ("pinch", 0.36, 0.36, 0.42, 0.42), ("pinch", 0.64, 0.64, 0.42, 0.42)),
+    (1.0, ("pinch", 0.36, 0.28, 0.42, 0.42), ("pinch", 0.64, 0.72, 0.42, 0.42)),
+    (0.4, ("pinch", 0.28, 0.28, 0.42, 0.42), ("pinch", 0.72, 0.72, 0.42, 0.42)),
+    (0.7, ("open", 0.28, 0.28, 0.42, 0.42), ("open", 0.72, 0.72, 0.42, 0.42)),
+    (0.6, None),
+    (1.0, ("open", 0.45, 0.45, 0.72, 0.72)),
+    (0.25, ("open", 0.45, 0.45, 0.72, 0.40)),   # flick up
+    (0.8, ("open", 0.45, 0.45, 0.40, 0.40)),
+    (0.25, ("open", 0.45, 0.45, 0.40, 0.72)),   # and down
+    (0.8, ("open", 0.45, 0.45, 0.72, 0.72)),
+    (0.8, None),
+]
+
+
 def load(out):
     path = out / "hagrid5.zip"
     if not path.exists():
@@ -140,6 +158,7 @@ def main():
     render(out, hands, KEYS, "keys", "keys-timeline", 0.68)
     render(out, hands, MOVES, "moves", "moves-timeline", draw=free)
     render(out, hands, GUITAR, "guitar", "guitar-timeline", draw=free)
+    render(out, hands, STRINGS, "strings", "strings-timeline", draw=free)
 
 
 def scripted(hands, scene, k, i, x, empty):

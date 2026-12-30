@@ -1,4 +1,4 @@
-import type { Calibration, PlayConfig, TrackerRequest, TrackerResponse, TrackingFrame, Viewport } from '../core/types';
+import type { Calibration, PlayConfig, StringSpot, TrackerRequest, TrackerResponse, TrackingFrame, Viewport } from '../core/types';
 import { Pipeline } from './pipeline';
 
 /**
@@ -49,6 +49,10 @@ export class TrackingClient {
 
   calibrate(calibration: Calibration | null): void {
     this.post({ type: 'calibrate', calibration });
+  }
+
+  hangStrings(strings: StringSpot[]): void {
+    this.post({ type: 'strings', strings });
   }
 
   start(video: HTMLVideoElement): void {

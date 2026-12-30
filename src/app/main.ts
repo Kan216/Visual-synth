@@ -3,7 +3,7 @@ import '@fontsource-variable/unbounded';
 import '../ui/styles.css';
 import { AudioEngine } from '../audio/engine';
 import { patchOf } from '../audio/patches';
-import type { Calibration, Layer, TrackingFrame } from '../core/types';
+import type { Calibration, Layer, StageEvent, StringSpot, TrackingFrame } from '../core/types';
 import type { Setup } from '../music/setup';
 import { Stage } from '../render/stage';
 import { Camera, CameraError, type CameraProblem } from '../tracking/camera';
@@ -134,6 +134,7 @@ async function perform(): Promise<void> {
     if (calibration) tracking.calibrate(calibration);
     director.forgetTracker();
     director.sync();
+    tracking.hangStrings(director.setup.strings);
     stage!.setVideo(camera.video);
     // Coming back from copying a tab, the solo sheet is still open. Tracking
     // starts when it closes.
@@ -236,7 +237,7 @@ async function keepAwake(on: boolean): Promise<void> {
 let calibration = load<Calibration | null>('calibration', null);
 
 /** Which lessons fit the way of playing chosen now. */
-const wayNow = (): Way => director.guitarMode ?? (director.hands.style === 'fingers' ? 'fingers' : director.hands.hands === 'split' ? 'split' : 'pinch');
+const wayNow = (): Way => director.guitarMode ?? (director.hands.style !== 'pinch' ? director.hands.style : director.hands.hands === 'split' ? 'split' : 'pinch');
 
 director.onChange = () => {
   // While a saved session plays, what is in the studio is only set aside.
@@ -250,10 +251,10 @@ director.onChange = () => {
 
 /** Brings everything on screen in line with the director. */
 function show(): void {
-  const { setup, plan, hands, guitarMode, playing } = director;
+  const { setup, plan, hands, playing } = director;
   stage?.setInstrument(plan.ladder.length, patchOf(setup.patch).family);
-  if (stage) stage.fingerStyle = hands.style === 'fingers' && !guitarMode;
-  document.body.dataset.style = guitarMode ? 'guitar' : hands.style;
+  if (stage) stage.noLadder = director.style === 'fingers' || director.style === 'strings';
+  document.body.dataset.style = director.style ?? 'guitar';
   overlays?.rebuild();
   coach.setWay(wayNow(), hands.swapped);
 
@@ -326,6 +327,11 @@ const panelActions: PanelActions = {
     openPanel(null);
     tracking.calibrate(null);
     toast('Hold up an open palm, then pinch');
+  },
+  clearStrings: () => {
+    tracking.hangStrings([]);
+    rememberStrings([]);
+    refreshPanel?.();
   },
   saveSession: (name) => keep(name, null),
   tape: () => {
@@ -477,7 +483,7 @@ $('open-learn').addEventListener('click', () => {
       director.change({ guitarMode: way });
     } else {
       if (director.guitarMode) director.setPatch('lead');
-      director.setHands({ style: way === 'fingers' ? 'fingers' : 'pinch', hands: way === 'split' ? 'split' : 'both' });
+      director.setHands({ style: way === 'fingers' || way === 'strings' ? way : 'pinch', hands: way === 'split' ? 'split' : 'both' });
     }
     practice = gesture;
     void perform();
@@ -553,13 +559,44 @@ let latency = 0;
 let inference = 0;
 let audioLoad = 0;
 
+/** Strings stay where they were hung, also after leaving the app. */
+function rememberStrings(strings: StringSpot[]): void {
+  director.keepStrings(strings);
+  save('setup', director.setup);
+}
+
+/** What the hands did, in words, for the readout. */
+const log: string[] = [];
+function note(e: StageEvent, frame: TrackingFrame): void {
+  const name = 'step' in e ? (frame.strings ? director.stringName(e.step) : (director.plan.labels[e.step] ?? '')) : '';
+  const text: Partial<Record<StageEvent['type'], string>> = {
+    noteOn: `pinch or press > play ${name}`,
+    pluck: `flick > play ${name}`,
+    string: `let go > string is ${name}`,
+    stringGone: 'ends together > string gone',
+    strum: 'stroke > strum',
+    pick: 'flick > pick',
+    swipe: 'swipe > next effect',
+    mute: 'fist > silence',
+    activate: 'open palm > awake',
+  };
+  if (!text[e.type]) return;
+  log.push(text[e.type]!);
+  if (log.length > 6) log.shift();
+  if (!readout.hidden) showReadout();
+}
+
 tracking.onFrame = (frame: TrackingFrame) => {
   if (screen !== 'studio') return;
   stage!.show(frame);
   coach.update(frame);
   solo.update(frame, coach.speaking);
   overlays!.show(frame, solo.target);
-  for (const e of frame.events) if (e.type === 'swipe') toast(director.stepEffect(e.direction));
+  for (const e of frame.events) {
+    if (e.type === 'swipe') toast(director.stepEffect(e.direction));
+    if (e.type === 'string' || e.type === 'stringGone') rememberStrings(frame.strings!.filter((s) => !s.held).map(({ ax, ay, bx, by }) => ({ ax, ay, bx, by })));
+    note(e, frame);
+  }
   if (frame.learned) {
     calibration = frame.learned;
     save('calibration', calibration);
@@ -597,7 +634,10 @@ setInterval(() => {
   frames = 0;
   countedAt = now;
   showTape();
-  if (screen !== 'studio' || readout.hidden) return;
+  if (screen === 'studio' && !readout.hidden) showReadout();
+}, 1000);
+
+function showReadout(): void {
   readout.textContent = [
     `Tracking  ${trackingFps.toFixed(0)} fps (${tracking.host})`,
     `Model     ${inference.toFixed(0)} ms`,
@@ -605,8 +645,10 @@ setInterval(() => {
     `Audio output       ${audio.outputLatencyMs.toFixed(0)} ms`,
     `Audio load         ${Math.round(audioLoad * 100)}%`,
     `Drawing   ${stage!.fps.toFixed(0)} fps`,
+    '',
+    ...log,
   ].join('\n');
-}, 1000);
+}
 
 /* ---------- Drawing ---------- */
 

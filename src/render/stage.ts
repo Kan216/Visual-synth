@@ -1,5 +1,5 @@
 import type { Family } from '../audio/patches';
-import type { GuitarView, HandView, Range, StageEvent, TrackingFrame } from '../core/types';
+import type { GuitarView, HandView, Range, StageEvent, StringView, TrackingFrame } from '../core/types';
 import { fretX, NECK, padAt, side, stringY, STRINGS } from '../gesture/neck';
 import { FULL_RANGE, stepY } from '../music/scale';
 import { program, stream, target, texture } from './gl';
@@ -20,12 +20,17 @@ const PALETTES: Record<Family, RGB[]> = {
   guitar: [[1.0, 0.2, 0.65], [0.75, 0.3, 1.0], [0.3, 0.45, 1.0], [0.1, 0.9, 1.0]],
 };
 
+/** Air strings, low to high. Further apart than the others, to tell strings from one another. */
+const THREADS: RGB[] = [[0.1, 0.7, 1.0], [0.5, 0.35, 1.0], [1.0, 0.25, 0.75], [1.0, 0.72, 0.25]];
+
 /** Colour of a note, from 0 (lowest) to 1 (highest). */
 function pitchColour(palette: RGB[], k: number): RGB {
   const x = Math.min(0.9999, Math.max(0, k)) * (palette.length - 1);
   const i = Math.floor(x);
   return palette[i].map((v, c) => v + (palette[i + 1][c] - v) * (x - i)) as RGB;
 }
+
+const mixed = (a: RGB, b: RGB, k: number): RGB => a.map((v, i) => v + (b[i] - v) * k) as RGB;
 
 const BONES = [
   [0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [0, 17, 18, 19, 20], [5, 9, 13, 17],
@@ -35,6 +40,19 @@ const MAX_PARTICLES = 600;
 
 interface Particle { x: number; y: number; vx: number; vy: number; age: number; life: number; size: number; c: RGB }
 interface Pulse { x: number; y: number; age: number; strength: number; c: RGB }
+/** An air string as drawn: eased ends, and how it is shaking. */
+interface Thread {
+  view: StringView;
+  ends: number[];
+  shake: number;
+  at: number;
+  /** Where along it the finger struck, from 0 to 1. */
+  struck: number;
+  /** Fades in when made and out when put away. */
+  presence: number;
+  gone: boolean;
+  c: RGB;
+}
 interface Actor {
   hand: HandView;
   /** Eased copies, so 30 fps tracking still moves smoothly on a 60 or 120 Hz screen. */
@@ -63,8 +81,10 @@ export class Stage {
   private level = 0;
   private then = 0;
   private target: number | null = null;
-  /** Fingers are keys, so the ladder of lines is put away. */
-  fingerStyle = false;
+  /** Fingers are keys, or strings hang in the air, so the ladder of lines is put away. */
+  noLadder = false;
+  private threads = new Map<number, Thread>();
+  private airborne = false;
   /** Chords shown on the guitar's neck, or null when no guitar is worn. */
   private neck: { mode: GuitarView['mode']; chords: number; swapped: boolean } | null = null;
   private guitar: GuitarView | null = null;
@@ -125,6 +145,7 @@ export class Stage {
     this.videoTime = -1;
     if (!video) {
       this.actors.clear();
+      this.threads.clear();
       this.mutedTarget = 0;
     }
   }
@@ -161,8 +182,36 @@ export class Stage {
     );
   }
 
+  /** Where each air string's name goes, beside its middle. */
+  threadLabels(): { id: number; x: number; y: number; step: number; bright: number }[] {
+    const taken: [number, number][] = [];
+    return [...this.threads.values()].map((s) => {
+      const [ax, ay, bx, by] = s.ends;
+      // Where strings cross, their names step aside for one another.
+      const spots = [0.5, 0.25, 0.75].map((u): [number, number] => [ax + (bx - ax) * u, ay + (by - ay) * u]);
+      const [x, y] = spots.find((p) => taken.every((q) => Math.hypot((p[0] - q[0]) * this.aspect, p[1] - q[1]) > 0.06)) ?? spots[0];
+      taken.push([x, y]);
+      const ring = s.shake * Math.exp((s.at - this.then) / 700);
+      return { id: s.view.id, x, y, step: s.view.step, bright: s.gone ? 0 : s.presence * Math.min(1, 0.75 + ring + (s.view.held ? 0.5 : 0)) };
+    });
+  }
+
+  private showThreads(views: StringView[] | null): void {
+    this.airborne = views !== null;
+    const here = new Set(views?.map((v) => v.id));
+    for (const v of views ?? []) {
+      const s = this.threads.get(v.id);
+      const ends = [v.ax, v.ay, v.bx, v.by];
+      // A new string may take the number of one still fading out.
+      if (s && !s.gone) s.view = v;
+      else this.threads.set(v.id, { view: v, ends, shake: 0, at: 0, struck: 0.5, presence: 0, gone: false, c: this.threadColour(v.step) });
+    }
+    for (const [id, s] of this.threads) if (!here.has(id)) s.gone = true;
+  }
+
   /** Takes in a tracking result. */
   show(frame: TrackingFrame): void {
+    this.showThreads(frame.strings);
     this.mutedTarget = frame.instrument === 'muted' ? 1 : 0;
     this.rangeTarget = frame.range;
     this.guitar = frame.guitar;
@@ -209,13 +258,27 @@ export class Stage {
       const c = this.stringColour(string);
       this.pulse(e.x, e.y, 0.3 + e.velocity * 0.3, c);
       this.burst(side(NECK.right, this.neck?.swapped ?? false), stringY(string), 18, c, 0.35);
+    } else if (e.type === 'pluck' || e.type === 'string') {
+      const c = this.threadColour(e.step);
+      const s = this.threads.get(e.string);
+      if (s) {
+        s.shake = (e.type === 'pluck' ? 0.35 : 0.2) + e.velocity * 0.65;
+        s.at = this.then;
+        const [ax, ay, bx, by] = s.ends;
+        const l = ((bx - ax) * this.aspect) ** 2 + (by - ay) ** 2 || 1;
+        s.struck = Math.min(0.92, Math.max(0.08, ((e.x - ax) * (bx - ax) * this.aspect ** 2 + (e.y - ay) * (by - ay)) / l));
+      }
+      this.pulse(e.x, e.y, 0.12 + e.velocity * 0.3, c);
+      this.burst(e.x, e.y, 14 + e.velocity * 34, mixed(c, [1, 1, 1], 0.45), 0.28 + e.velocity * 0.3);
+    } else if (e.type === 'stringGone') {
+      this.burst(e.x, e.y, 40, this.threadColour(e.step), 0.35);
     } else if (!('step' in e)) {
       this.pulse(e.x, e.y, 0.85, e.type === 'mute' ? [0.7, 0.75, 0.9] : this.palette[1]);
     } else {
       const c = this.colour(e.step);
       const strong = e.type === 'noteOn';
       // Chords land close together, and their waves add up.
-      const share = this.fingerStyle ? 0.3 : 1;
+      const share = this.noLadder ? 0.3 : 1;
       this.pulse(e.x, e.y, (strong ? 0.5 + e.velocity * 0.6 : 0.35) * share, c);
       this.burst(e.x, e.y, strong ? 30 + e.velocity * 40 : 12, c, strong ? 0.5 : 0.3);
     }
@@ -269,6 +332,7 @@ export class Stage {
     this.range.bottom += (this.rangeTarget.bottom - this.range.bottom) * slow;
     this.neckShown += ((this.neck && this.video ? 1 : 0) - this.neckShown) * (1 - Math.exp(-dt * 6));
     this.advance(dt, aspect);
+    this.advanceThreads(dt);
 
     // Trails, on a small texture: soft by nature, and cheap.
     const from = p.trails[this.flip];
@@ -310,6 +374,7 @@ export class Stage {
     p.dots.clear();
     this.drawWave(wave, time, aspect);
     if (this.neckShown > 0.01) this.drawNeck(time, aspect);
+    this.drawThreads(time, aspect);
     if (this.volume !== null) this.drawDistance(this.volume, time, aspect);
     for (const a of this.actors.values()) this.drawHand(a, wave, aspect);
     this.drawTarget(time, aspect);
@@ -352,6 +417,63 @@ export class Stage {
     this.pulses = this.pulses.filter((u) => u.age < 2);
   }
 
+  private advanceThreads(dt: number): void {
+    const ease = 1 - Math.exp(-dt / 0.022);
+    for (const [id, s] of this.threads) {
+      const to = [s.view.ax, s.view.ay, s.view.bx, s.view.by];
+      s.ends.forEach((v, i) => (s.ends[i] = v + (to[i] - v) * ease));
+      s.presence += ((s.gone ? 0 : 1) - s.presence) * (1 - Math.exp(-dt * (s.gone ? 12 : 9)));
+      const c = this.threadColour(s.view.step);
+      c.forEach((v, i) => (s.c[i] += (v - s.c[i]) * ease * 0.5));
+      if (s.gone && s.presence < 0.02) this.threads.delete(id);
+    }
+  }
+
+  /**
+   * Strings of light in the air. A pluck pulls them into a corner where the
+   * finger was, which then runs back and forth as on a real string.
+   */
+  private drawThreads(time: number, aspect: number): void {
+    const n = 40;
+    for (const s of this.threads.values()) {
+      const [ax, ay, bx, by] = s.ends;
+      const dx = (bx - ax) * aspect;
+      const dy = by - ay;
+      const l = Math.hypot(dx, dy) || 1e-6;
+      const [nx, ny] = [-dy / l / aspect, dx / l];
+      const age = Math.max(0, (this.then - s.at) / 1000);
+      const swing = s.shake * Math.exp(-age * 2.1);
+      const held = s.view.held;
+      const show = s.presence * (1 - this.muted * 0.6);
+      const size = Math.min(0.028, l * 0.09) * swing * (this.calm ? 0.35 : 1);
+      const shape = (u: number, turn: number) => {
+        let y = 0;
+        for (let k = 1; k <= 5; k++) {
+          y += (Math.sin(k * Math.PI * s.struck) / (k * k)) * Math.sin(k * Math.PI * u) * Math.cos(k * (age * 58 + turn)) * Math.exp(-age * (k - 1) * 1.4);
+        }
+        return y * size;
+      };
+      // Pulled tight between two hands, it hums a little.
+      const hum = held ? 0.0016 : 0.0007;
+      const line = (turn: number) => Array.from({ length: n + 1 }, (_, i) => {
+        const u = i / n;
+        const off = shape(u, turn) + Math.sin(u * Math.PI) * Math.sin(u * 9 + time * 21 + s.view.id) * hum;
+        return [ax + (bx - ax) * u + nx * off, ay + dy * u + ny * off];
+      });
+      const white = mixed(s.c, [1, 1, 1], 0.3);
+      if (swing > 0.03) for (const turn of [0.9, 1.9, 2.8]) this.path(line(turn), 0.003, s.c, () => show * Math.min(0.7, swing), aspect);
+      const main = line(0);
+      this.path(main, 0.016 + swing * 0.008, s.c, () => show * (0.42 + swing * 0.4 + (held ? 0.2 : 0)), aspect);
+      this.path(main, 0.0052, white, () => show * (0.8 + swing * 0.2), aspect);
+      // A peg at each end, to be taken hold of.
+      for (const [x, y] of [[ax, ay], [bx, by]]) {
+        const peg = 0.011;
+        this.segment(x - nx * peg, y - ny * peg, x + nx * peg, y + ny * peg, 0.005, white, show * 0.9, aspect);
+        this.parts.dots.push(x, y, held ? 0.034 : 0.024, ...s.c, show);
+      }
+    }
+  }
+
   private drawBackdrop(time: number, aspect: number, trail: WebGLTexture): void {
     const { gl, video } = this;
     const { backdrop: b, camera, empty } = this.parts;
@@ -370,7 +492,7 @@ export class Stage {
     gl.uniform1f(b.at('presence'), this.videoTime >= 0 ? this.presence : 0);
     gl.uniform1f(b.at('level'), this.level);
     gl.uniform1f(b.at('muted'), this.muted);
-    gl.uniform1f(b.at('ladder'), video && !this.fingerStyle && !this.neck ? this.steps : 0);
+    gl.uniform1f(b.at('ladder'), video && !this.noLadder && !this.neck ? this.steps : 0);
     gl.uniform1f(b.at('top'), this.range.top);
     gl.uniform1f(b.at('bottom'), this.range.bottom);
     gl.uniform1f(b.at('beat'), this.pulseOfBeat);
@@ -392,7 +514,7 @@ export class Stage {
       lanes.set([a.hand.step, glow, tipX(a), 0], i * 4);
       laneTints.set(a.c, i * 3);
     });
-    if (this.target !== null && !this.fingerStyle) {
+    if (this.target !== null && !this.noLadder) {
       lanes.set([this.target, 0.55 + 0.25 * Math.sin(time * 6), 0.5, 1], 8);
       laneTints.set(this.colour(this.target), 6);
     }
@@ -407,7 +529,7 @@ export class Stage {
     const { orb, empty } = this.parts;
     const pose = a.hand.pose;
     // Fingers that are keys must stay easy to see.
-    const lit = a.hand.fingers || this.neck ? 0.25 : pose === 'open' ? 0.85 : pose === 'pinch' ? 0.6 : pose === 'fist' ? 0 : 0.4;
+    const lit = a.hand.fingers || this.neck || this.airborne ? 0.25 : pose === 'open' ? 0.85 : pose === 'pinch' ? 0.6 : pose === 'fist' ? 0 : 0.4;
     const power = a.presence * lit * (1 - this.muted * 0.85);
     if (power < 0.01) return;
     let x = 0, y = 0;
@@ -484,7 +606,7 @@ export class Stage {
 
   /** Shows the way from the player's fingertips to the next note. */
   private drawTarget(time: number, aspect: number): void {
-    if (this.target === null || this.fingerStyle) return;
+    if (this.target === null || this.noLadder) return;
     const y = stepY(this.target, this.steps, this.range);
     const c = this.colour(this.target);
     for (const a of this.actors.values()) {
@@ -578,6 +700,10 @@ export class Stage {
     });
     const strength = Math.min(a.presence, b.presence) * (0.2 + volume * 0.5);
     this.path(line, 0.004 + volume * 0.007, this.palette[1], (i) => strength * Math.sin((i / n) * Math.PI), aspect);
+  }
+
+  private threadColour(step: number): RGB {
+    return pitchColour(THREADS, step / Math.max(1, this.steps - 1));
   }
 
   private colour(step: number): RGB {

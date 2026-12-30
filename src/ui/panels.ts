@@ -16,6 +16,7 @@ export interface PanelActions {
   solo(): void;
   teach(): void;
   recalibrate(): void;
+  clearStrings(): void;
   saveSession(name: string): Promise<boolean>;
   tape(): void;
   canTape: boolean;
@@ -150,10 +151,12 @@ const BUILDERS: Record<PanelName, (c: Controls, d: Director, act: PanelActions) 
     return [
       c.when(() => d.guitarMode !== null, h('p', {}, 'The guitar uses both hands in its own way. Choose Notes under Sound to use these.')),
       c.when(() => d.guitarMode === null, section('Playing style',
-        c.choice<Hands['style']>('Playing style', () => [{ id: 'pinch', name: 'Pinch' }, { id: 'fingers', name: 'Finger keys' }], () => d.hands.style, (style) => set({ style })),
+        c.choice<Hands['style']>('Playing style', () => [{ id: 'pinch', name: 'Pinch' }, { id: 'fingers', name: 'Finger keys' }, { id: 'strings', name: 'Air strings' }], () => d.hands.style, (style) => set({ style })),
         c.region(() => [d.hands.style, d.plan.drumming], () => [h('p', {}, d.hands.style === 'pinch'
           ? 'Pinch to play. Your height chooses the note.'
-          : d.plan.drumming ? `Each finger is a drum: ${DRUMS.slice(0, 5).join(', ')}, and five more on the other hand.` : 'Each finger is its own key. Bend it to play.')]))),
+          : d.hands.style === 'strings' ? 'Pinch with both hands and pull a string out of the air. Flick it to play. To put one away, push its ends together.'
+          : d.plan.drumming ? `Each finger is a drum: ${DRUMS.slice(0, 5).join(', ')}, and five more on the other hand.` : 'Each finger is its own key. Bend it to play.')]),
+        c.when(() => d.style === 'strings' && d.setup.strings.length > 0, button('Clear the strings', act.clearStrings)))),
       c.when(() => d.guitarMode === null && d.hands.style === 'pinch', section('Two hands',
         c.choice<Hands['hands']>('Two hands', () => [{ id: 'both', name: 'Both play' }, { id: 'split', name: 'One picks, one plays' }], () => d.hands.hands, (hands) => set({ hands })),
         c.region(() => [d.hands.hands, d.hands.swapped], () => [h('p', {}, d.hands.hands === 'both'

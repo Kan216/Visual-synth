@@ -59,6 +59,29 @@ Checked by folding the fingers of 40 real hands joint by joint, at 15 and 30 fps
 8,000 taps, and about 67 ms from the start of a bend to the note. The misses (about 3%) were nearly all one hand, tilted
 so far that the test folds it backwards. The folding is simulated, so real playing will be less tidy than this.
 
+## Air strings
+
+Under **Hands**, *Air strings* is a third style. Strings are made, tuned and played in the air.
+
+| Do this | With | What happens |
+| --- | --- | --- |
+| Pinch with both hands and pull apart | Two pinches away from any string's end | A string between them; its length is its note |
+| Let go | Either hand opens | It stays there, and sounds softly so you hear its note |
+| Flick a finger through it | Index fingertip, faster than half a screen height per second | It plays, louder when faster |
+| Pinch one end and move it | A pinch near a free end | It stretches to another note, also while it rings |
+| Push the ends together and let go | | It is gone |
+| Fist | | The strings go quiet. Nothing is muted, since a pointing hand is nearly a fist |
+
+- **Longer is lower.** Length is measured in screen heights and mapped to the notes of your scale, so a string is
+  always in key. A new key or scale retunes strings where they hang.
+- **Fast flicks count.** What matters is whether the fingertip's path between two pictures crosses the string, not
+  whether it was ever seen on it.
+- **Opening your fingers is not a flick.** A hand plays nothing for 0.2 s after letting go.
+- There is room for eight. A ninth replaces the oldest. They are remembered, and saved with a session.
+
+Checked with simulated movement of a real hand's landmarks at 15, 30 and 60 fps, and in the whole app with a clip of
+two real hands. Limits are at the top of `src/gesture/airStrings.ts`.
+
 ## How a pose is decided
 
 `src/gesture/features.ts` reduces 21 landmarks to a few ratios of palm length, so hand size and distance from the

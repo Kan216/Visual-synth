@@ -86,6 +86,8 @@ export const PATCHES: Patch[] = [
   { id: 'pluck-wood', family: 'pluck', name: 'Marimba', shift: 0, level: 0.37, effects: fx({ reverb: 0.4 }), make: fm({ attack: 0.001, decay: 0.38, sustain: 0, release: 0.2, tremolo: 0, hand: 1, gain: 1, pairs: [{ carrier: 1, ratio: 4, index: 0.9, fade: 0.05, level: 0.95, decay: 0.8 }, { carrier: 3.93, ratio: 1, index: 0.3, fade: 0.03, level: 0.3, decay: 0.07 }] }) },
   { id: 'pluck-pixel', family: 'pluck', name: 'Pixel', shift: 0, level: 0.51, effects: fx({ delay: 0.5, reverb: 0.15 }), make: analog({ attack: 0.001, decay: 0.22, sustain: 0.05, release: 0.05, square: 1, sub: 0, open: 3, hand: 9, snap: 6, vibrato: 0 }) },
 
+  { id: 'pluck-harp', family: 'pluck', name: 'Harp', shift: 0, level: 0.41, effects: fx({ chorus: 0.12, delay: 0.2, reverb: 0.6 }), make: guitar({ pickAt: 0.32, pickupAt: 0.42, soften: 0.2, scrape: 0.08, sustain: 9 }) },
+
   { id: 'bell', family: 'bell', name: 'Crystal', shift: 12, level: 0.39, effects: fx({ delay: 0.3, reverb: 0.7 }), make: fm(BELL) },
   { id: 'bell-music-box', family: 'bell', name: 'Music box', shift: 12, level: 0.46, effects: fx({ reverb: 0.5 }), make: fm({ ...BELL, decay: 1.1, release: 0.6, pairs: [{ carrier: 1, ratio: 7, index: 0.5, fade: 0.08, level: 0.85, decay: 1.4 }, { carrier: 4.02, ratio: 1, index: 0.4, fade: 0.05, level: 0.2, decay: 0.18 }] }) },
   { id: 'bell-temple', family: 'bell', name: 'Temple', shift: 0, level: 0.31, effects: fx({ delay: 0.15, reverb: 0.9 }), make: fm({ ...BELL, decay: 4, release: 2, pairs: [{ carrier: 1, ratio: 1.4, index: 2.2, fade: 1.6, level: 0.75, decay: 5 }, { carrier: 2.76, ratio: 1.2, index: 0.9, fade: 0.6, level: 0.26, decay: 1.6 }] }) },

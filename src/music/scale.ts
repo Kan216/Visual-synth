@@ -36,6 +36,8 @@ const PARENT: Record<ScaleName, ScaleName> = {
 const NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 
 export const noteName = (midi: number) => NAMES[((midi % 12) + 12) % 12];
+/** With its octave, as C4 for the middle of a piano. */
+export const fullName = (midi: number) => `${noteName(midi)}${Math.floor(midi / 12) - 1}`;
 
 /** Ascending MIDI notes of a scale from `root`, covering `octaves` and the top root. */
 export function buildLadder(root: number, scale: ScaleName, octaves: number): number[] {

@@ -86,6 +86,9 @@ read from it and call it; they keep no state of their own. A saved session is a 
 
 Settings and loops are kept in local storage, sessions in IndexedDB. Nothing leaves the phone.
 
+Air strings are the one thing that begins in the tracking worker, since hands make them. The worker reports them with
+each frame, the director only remembers where they hang, and they are sent back once, when a performance starts.
+
 ## State of things
 
 Every phase of the brief is built. What has been checked, and how:
@@ -100,6 +103,7 @@ Every phase of the brief is built. What has been checked, and how:
 Still open, because it needs people and phones in hand:
 
 - Delay, tracking speed and heat on real Android and iOS phones. The status pill shows the numbers.
-- How well swipes, strums and bends suit real playing. The clips use still photographs that are moved around, so
-  they have no motion blur. The numbers to adjust are at the top of `src/gesture/motion.ts` and `guitarHands.ts`.
+- How well swipes, strums, bends and flicks of an air string suit real playing. The clips use still photographs that are moved around, so
+  they have no motion blur. The numbers to adjust are at the top of `src/gesture/motion.ts`,
+  `guitarHands.ts` and `airStrings.ts`.
 - Signing and publishing to the Play Store and App Store.

@@ -1,8 +1,9 @@
 import type {
-  AudioCommand, Calibration, GuitarView, HandView, InstrumentState, PlayConfig, Pose, Range, StageEvent,
+  AudioCommand, Calibration, GuitarView, HandView, InstrumentState, PlayConfig, Pose, Range, StageEvent, StringSpot, StringView,
 } from '../core/types';
 import { StepPicker } from '../music/scale';
 import type { TrackedHand } from '../tracking/handTracker';
+import { AirStrings, type AirSound } from './airStrings';
 import { Calibrator } from './calibration';
 import { FingerKeys } from './fingerKeys';
 import { GuitarHands } from './guitarHands';
@@ -37,6 +38,8 @@ export const FINGER_STEPS = HAND_KEYS * 2;
 const DISTANCE = { near: 0.24, far: 0.68, quietest: 0.12 } as const;
 /** The added notes of a chord use the played key plus this much each. */
 const HARMONY_KEYS = 50;
+/** Voice keys of the air strings, clear of hands, fingers and the guitar. */
+const STRING_KEYS = 240;
 
 export interface Performance {
   hands: HandView[];
@@ -45,6 +48,7 @@ export interface Performance {
   volume: number | null;
   range: Range;
   guitar: GuitarView | null;
+  strings: StringView[] | null;
   learned: Calibration | null;
   commands: AudioCommand[];
 }
@@ -62,7 +66,7 @@ export interface Performance {
  *
  * In finger style each finger has its own note instead, played by bending it.
  * With split hands, one hand's height chooses the note and the other plays it.
- * With a guitar, see GuitarHands.
+ * With a guitar, see GuitarHands. With strings hung in the air, see AirStrings.
  *
  * Knows nothing about cameras, sound or pixels.
  */
@@ -71,13 +75,14 @@ export class Performer {
   private state: InstrumentState = 'idle';
   private config: PlayConfig;
   private guitar: GuitarHands | null = null;
+  private readonly air = new AirStrings();
   private readonly calibrator = new Calibrator();
   private volume = 1;
   private depth = 1;
   private aspect = 9 / 19.5;
 
   constructor(ladder: readonly number[]) {
-    this.config = { style: 'pinch', hands: 'both', swapped: false, ladder: [...ladder], harmony: [], guitar: null };
+    this.config = { style: 'pinch', hands: 'both', swapped: false, ladder: [...ladder], harmony: [], ring: 1200, guitar: null };
   }
 
   reset(): AudioCommand[] {
@@ -89,6 +94,13 @@ export class Performer {
 
   setAspect(aspect: number): void {
     this.aspect = aspect;
+    this.air.setAspect(aspect);
+  }
+
+  /** Hangs up strings from an earlier performance. */
+  hang(strings: readonly StringSpot[]): AudioCommand[] {
+    this.air.load(strings);
+    return this.freshen();
   }
 
   calibrate(calibration: Calibration | null): void {
@@ -109,6 +121,7 @@ export class Performer {
 
   private freshen(): AudioCommand[] {
     this.guitar = this.config.guitar ? new GuitarHands(this.config, this.config.guitar) : null;
+    this.air.tune(this.config.ladder.length, this.config.ring);
     this.volume = this.depth = 1;
     return [{ type: 'allOff' }, { type: 'chord', midis: null }, { type: 'volume', value: 1 }, { type: 'depth', value: 1 }];
   }
@@ -119,7 +132,7 @@ export class Performer {
 
     for (const [id, player] of this.players) {
       if (hands.some((h) => h.id === id)) continue;
-      if (player.sounding) this.off(id, commands);
+      if (player.sounding && this.config.style !== 'strings') this.off(id, commands);
       player.holding.forEach((step, f) => step !== null && this.off(fingerKey(id, f), commands));
       this.guitar?.drop(id, commands);
       this.players.delete(id);
@@ -137,7 +150,9 @@ export class Performer {
     }
 
     const guitar = this.guitar ? this.playGuitar(this.guitar, hands, left, t, events, commands) : null;
-    if (!guitar) {
+    const strings = !guitar && this.config.style === 'strings';
+    if (strings) this.playStrings(hands, left, t, events, commands);
+    else if (!guitar) {
       const fingers = this.config.style === 'fingers';
       if (fingers) this.assignOctaves(hands);
       const split = !fingers && this.config.hands === 'split' ? this.share(hands) : null;
@@ -163,7 +178,8 @@ export class Performer {
 
     return {
       hands: hands.map((h) => view(h, this.playerFor(h.id), !guitar && this.config.style === 'fingers')),
-      instrument: this.state, events, volume, range: this.calibrator.range, guitar, learned, commands,
+      instrument: this.state, events, volume, range: this.calibrator.range, guitar,
+      strings: strings ? this.air.view : null, learned, commands,
     };
   }
 
@@ -220,7 +236,7 @@ export class Performer {
 
   /** An open hand moved away from the playing one turns it up; brought close, down. */
   private listenToDistance(hands: TrackedHand[], commands: AudioCommand[]): number | null {
-    if (hands.length < 2 || this.config.style === 'fingers') {
+    if (hands.length < 2 || this.config.style !== 'pinch') {
       this.setVolume(1, commands);
       return null;
     }
@@ -349,6 +365,35 @@ export class Performer {
       const player = this.playerFor(hand.id);
       if (hand.palm.x < 0.46) player.zone = 0;
       else if (hand.palm.x > 0.54) player.zone = 1;
+    }
+  }
+
+  /* ---------- Air strings ---------- */
+
+  private playStrings(hands: TrackedHand[], left: Map<number, Pose | null>, t: number, events: StageEvent[], commands: AudioCommand[]): void {
+    const key = (slot: number) => STRING_KEYS + slot;
+    const sound: AirSound = {
+      on: (slot, step, velocity, bright) => this.on(key(slot), step, velocity, bright, commands),
+      glide: (slot, step) => this.glide(key(slot), step, commands),
+      off: (slot) => this.off(key(slot), commands),
+    };
+    const seen = hands.filter((h) => h.visible).map((hand) => ({
+      hand, poses: this.playerFor(hand.id).poses, left: left.get(hand.id) ?? null,
+    }));
+    // A pointing hand is nearly a fist, so one only quiets the strings. It
+    // never mutes what comes after, as it does elsewhere.
+    const fist = seen.find((h) => h.left !== null && h.poses.pose === 'fist');
+    if (fist) {
+      this.air.hush(sound);
+      events.push({ type: 'mute', ...fist.hand.palm });
+    }
+    this.air.update(seen, hands.map((h) => h.id), t, sound, events);
+    if (hands.length) this.state = 'active';
+    for (const h of hands) {
+      const player = this.playerFor(h.id);
+      const step = this.air.heldBy(h.id);
+      player.sounding = step !== null;
+      if (step !== null) player.step = step;
     }
   }
 

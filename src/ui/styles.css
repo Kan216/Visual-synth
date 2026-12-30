@@ -135,6 +135,7 @@ body:not([data-style='pinch']) #notes { display: none; }
   text-shadow: 0 0 10px var(--night), 0 0 4px var(--night);
 }
 #keys .on, #keys .next { font-size: 30px; }
+#keys .air { font-size: 17px; }
 #keys .word { font-size: 14px; }
 #keys .word.on { font-size: 20px; }
 

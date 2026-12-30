@@ -44,6 +44,9 @@ export class Pipeline {
       case 'calibrate':
         this.performer.calibrate(message.calibration);
         break;
+      case 'strings':
+        this.audio?.postMessage(this.performer.hang(message.strings));
+        break;
       case 'reset':
         this.tracker.reset();
         this.audio?.postMessage(this.performer.reset());

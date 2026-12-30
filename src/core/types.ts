@@ -2,8 +2,8 @@
 
 export type Pose = 'none' | 'neutral' | 'open' | 'pinch' | 'fist';
 
-/** How hands play: one note per pinch, or one note per finger. */
-export type PlayStyle = 'pinch' | 'fingers';
+/** How hands play: one note per pinch, one per finger, or by plucking strings hung in the air. */
+export type PlayStyle = 'pinch' | 'fingers' | 'strings';
 
 /** What the gesture layer needs to know about how the player wants to play. */
 export interface PlayConfig {
@@ -16,6 +16,8 @@ export interface PlayConfig {
   ladder: number[];
   /** Semitones to add to each step for a chord. Empty for single notes. */
   harmony: number[][];
+  /** How long a plucked air string's note is held, in milliseconds. */
+  ring: number;
   guitar: null | {
     mode: 'easy' | 'chord' | 'lead';
     chords: { name: string; midis: number[] }[];
@@ -28,6 +30,22 @@ export interface PlayConfig {
 export interface Calibration {
   /** How close thumb and finger measure when they touch, plus a margin. */
   pinchEnter: number;
+}
+
+/** Where an air string hangs: its two ends on the stage. */
+export interface StringSpot {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+}
+
+export interface StringView extends StringSpot {
+  id: number;
+  /** Its note, as an index into the ladder. */
+  step: number;
+  /** A hand is on one of its ends. */
+  held: boolean;
 }
 
 /** What the guitar hands are doing, for drawing. */
@@ -167,7 +185,11 @@ export type StageEvent =
   | { type: 'activate' | 'mute'; x: number; y: number }
   | { type: 'swipe'; x: number; y: number; direction: -1 | 1 }
   | { type: 'strum'; x: number; y: number; down: boolean; velocity: number }
-  | { type: 'pick'; x: number; y: number; string: number; velocity: number };
+  | { type: 'pick'; x: number; y: number; string: number; velocity: number }
+  /** An air string was plucked, or let go after making or stretching it, or put away. */
+  | { type: 'pluck'; x: number; y: number; string: number; step: number; velocity: number }
+  | { type: 'string'; x: number; y: number; string: number; step: number; velocity: number; fresh: boolean }
+  | { type: 'stringGone'; x: number; y: number; step: number };
 
 export interface TrackingFrame {
   hands: HandView[];
@@ -178,6 +200,8 @@ export interface TrackingFrame {
   /** Top and bottom of the playable part of the stage, fitted to this player. */
   range: Range;
   guitar: GuitarView | null;
+  /** Air strings, or null when they are not in use. */
+  strings: StringView[] | null;
   /** Sent once, when something new has been learned about the player. */
   learned: Calibration | null;
   /** Milliseconds spent in the hand tracking model. */
@@ -204,6 +228,8 @@ export type TrackerRequest =
   | { type: 'play'; config: PlayConfig }
   /** Null learns the player afresh. */
   | { type: 'calibrate'; calibration: Calibration | null }
+  /** Hangs up strings that were made earlier, in place of any there now. */
+  | { type: 'strings'; strings: StringSpot[] }
   | { type: 'reset' }
   | { type: 'frame'; image: ImageBitmap; time: number; capturedAt: number };
 

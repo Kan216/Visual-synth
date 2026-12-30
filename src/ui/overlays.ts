@@ -1,4 +1,5 @@
 import type { Director } from '../app/director';
+import { AIR } from '../gesture/airStrings';
 import type { TrackingFrame } from '../core/types';
 import { FINGER_STEPS } from '../gesture/performer';
 import { NECK, padAt, side, stringY } from '../gesture/neck';
@@ -15,6 +16,11 @@ export class Overlays {
   private placedAt = '';
   private neckLabels: HTMLElement[] = [];
   private readonly spot = h('span', { class: 'spot' });
+  private readonly names = Array.from({ length: AIR.most }, () => {
+    const el = h('span', { class: 'air' });
+    $('keys').append(el);
+    return el;
+  });
   private readonly keys = Array.from({ length: FINGER_STEPS }, () => {
     const el = h('span');
     $('keys').append(el);
@@ -86,15 +92,23 @@ export class Overlays {
 
   /** Runs with every screen frame, so words stick to what they name. */
   place(target: number | null): void {
-    const { plan, hands, guitarMode } = this.director;
+    const { plan, style } = this.director;
     const { top, bottom } = this.stage.range;
     const at = `${top.toFixed(3)} ${bottom.toFixed(3)}`;
     if (at !== this.placedAt) {
       this.placedAt = at;
       this.labels.forEach((el, step) => (el.style.top = `${stepY(step, this.labels.length, this.stage.range) * 100}%`));
     }
-    const shown = hands.style === 'fingers' && !guitarMode ? this.stage.keys() : [];
+    const shown = style === 'fingers' ? this.stage.keys() : [];
     const { clientWidth: w, clientHeight: height } = $('stage');
+    const threads = style === 'strings' ? this.stage.threadLabels() : [];
+    this.names.forEach((el, id) => {
+      const s = threads.find((x) => x.id === id);
+      el.style.opacity = String(s?.bright ?? 0);
+      if (!s) return;
+      setText(el, this.director.stringName(s.step));
+      el.style.transform = `translate(${s.x * w}px, ${s.y * height}px) translate(-50%, -140%) scale(${0.8 + s.bright * 0.35})`;
+    });
     this.keys.forEach((key, i) => {
       const k = shown[i];
       const visible = k && k.step < plan.labels.length ? k.presence : 0;
